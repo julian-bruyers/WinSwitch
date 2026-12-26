@@ -1,0 +1,4 @@
+ IfIndex GUID                                    Adaptername   Überbrückt Überbrückbar Kompatibilität
+--------------------------------------------------------------------------------------------------
+ 12 00000000-0000-0000-0000-000000000001 Ethernet 1 Nein Ja Nein
+ 14 00000000-0000-0000-0000-000000000002 Ethernet 2 Nein Ja Nein

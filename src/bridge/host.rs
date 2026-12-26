@@ -16,6 +16,8 @@ use windows_sys::{
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HostBaseline {
+    #[serde(default)]
+    pub had_ipv6: bool,
     pub interface_guid: String,
     pub mac: String,
     pub dns: Vec<IpAddr>,
@@ -44,6 +46,7 @@ pub enum HostIpv4State {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Ipv4 {
+    pub dhcp_lease: bool,
     pub address: Option<Ipv4Addr>,
     pub prefix_length: Option<u8>,
     pub state: HostIpv4State,
@@ -57,6 +60,11 @@ pub struct Ipv4 {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Ipv6 {
     pub available: bool,
+    pub default_route: bool,
+    pub discovery_attempts: u8,
+    pub last_error: Option<String>,
+    #[serde(skip)]
+    pub link_local: Option<Ipv6Addr>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Recovery {
@@ -145,7 +153,7 @@ fn check(code: u32) -> Result<()> {
     }
     Ok(())
 }
-fn interface(id: &str) -> Result<MIB_IF_ROW2> {
+pub(super) fn interface(id: &str) -> Result<MIB_IF_ROW2> {
     let hex = guid(id)?.replace(['{', '}', '-'], "");
     let guid = GUID::from_u128(u128::from_str_radix(&hex, 16)?);
     let mut row = MIB_IF_ROW2::default();
@@ -226,6 +234,17 @@ fn gateway(rows: &[MIB_IPFORWARD_ROW2], luid: u64) -> Option<Ipv4Addr> {
         .min()
         .map(|(_, ip)| ip)
 }
+fn v6_route(rows: &[MIB_IPFORWARD_ROW2], luid: u64) -> bool {
+    rows.iter().any(|r| unsafe {
+        r.InterfaceLuid.Value == luid
+            && r.DestinationPrefix.PrefixLength == 0
+            && r.DestinationPrefix.Prefix.si_family == AF_INET6
+            && r.NextHop.si_family == AF_INET6
+            && !r.Loopback
+            && r.ValidLifetime != 0
+            && !Ipv6Addr::from(r.NextHop.Ipv6.sin6_addr.u.Byte).is_unspecified()
+    })
+}
 fn addresses(h: &mut Host, rows: &[MIB_UNICASTIPADDRESS_ROW], luid: u64) -> bool {
     let mut tentative = false;
     for row in rows {
@@ -248,10 +267,14 @@ fn addresses(h: &mut Host, rows: &[MIB_UNICASTIPADDRESS_ROW], luid: u64) -> bool
             let ip = Ipv4Addr::from(unsafe { row.Address.Ipv4.sin_addr.S_un.S_addr }.to_ne_bytes());
             if (usable(ip) || ip.is_link_local()) && !h.ipv4.address.is_some_and(usable) {
                 h.ipv4.address = Some(ip);
+                h.ipv4.dhcp_lease = usable(ip) && row.PrefixOrigin == IpPrefixOriginDhcp;
                 h.ipv4.prefix_length = Some(row.OnLinkPrefixLength);
             }
         } else if family == AF_INET6 {
             let ip = Ipv6Addr::from(unsafe { row.Address.Ipv6.sin6_addr.u.Byte });
+            if ip.is_unicast_link_local() {
+                h.ipv6.link_local = Some(ip);
+            }
             h.ipv6.available |= h.link
                 && !ip.is_unicast_link_local()
                 && !ip.is_loopback()
@@ -291,11 +314,11 @@ fn observe(
         );
         FreeMibTable(a.cast());
         let mut r = null_mut();
-        check(GetIpForwardTable2(AF_INET, &mut r))?;
-        h.ipv4.default_gateway = gateway(
-            std::slice::from_raw_parts((&raw const (*r).Table).cast(), (*r).NumEntries as usize),
-            luid,
-        );
+        check(GetIpForwardTable2(AF_UNSPEC, &mut r))?;
+        let routes =
+            std::slice::from_raw_parts((&raw const (*r).Table).cast(), (*r).NumEntries as usize);
+        h.ipv4.default_gateway = gateway(routes, luid);
+        h.ipv6.default_route = h.link && v6_route(routes, luid);
         FreeMibTable(r.cast());
     }
     h.ipv4.default_route = h.link && h.ipv4.default_gateway.is_some();
@@ -310,6 +333,7 @@ fn observe(
 pub(super) fn baseline(id: &str) -> Result<HostBaseline> {
     let (h, dns) = observe(id, None, None)?;
     Ok(HostBaseline {
+        had_ipv6: h.ipv6.available && h.ipv6.default_route,
         interface_guid: id.to_owned(),
         mac: h.mac,
         dns,
@@ -333,6 +357,25 @@ pub fn read(s: &Session) -> Result<Host> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_live_ipv6_route_on_the_bridge_counts() {
+        let mut r = MIB_IPFORWARD_ROW2 {
+            ValidLifetime: 30,
+            ..Default::default()
+        };
+        r.InterfaceLuid.Value = 7;
+        r.DestinationPrefix.Prefix.si_family = AF_INET6;
+        r.NextHop.si_family = AF_INET6;
+        r.NextHop.Ipv6.sin6_addr.u.Byte = "fe80::1".parse::<Ipv6Addr>().unwrap().octets();
+        assert!(v6_route(&[r], 7));
+        assert!(!v6_route(&[r], 9));
+        r.DestinationPrefix.PrefixLength = 64;
+        assert!(!v6_route(&[r], 7));
+        r.DestinationPrefix.PrefixLength = 0;
+        r.ValidLifetime = 0;
+        assert!(!v6_route(&[r], 7));
+    }
+
     #[test]
     fn address_and_gateway_are_independent() {
         let mut ip = Ipv4 {

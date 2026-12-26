@@ -21,7 +21,7 @@ use windows_sys::Win32::{
         IpHelper::*,
         Ndis::{GUID_DEVINTERFACE_NET, NET_LUID_LH},
     },
-    Networking::WinSock::{AF_INET, AF_UNSPEC},
+    Networking::WinSock::AF_UNSPEC,
     System::Power::*,
     UI::WindowsAndMessaging::{
         DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
@@ -245,7 +245,13 @@ impl Subscription {
                 .context("NotifyUnicastIpAddressChange");
         }
         let rc = unsafe {
-            NotifyRouteChange2(AF_INET, Some(route_change), context, false, &mut sub.route)
+            NotifyRouteChange2(
+                AF_UNSPEC,
+                Some(route_change),
+                context,
+                false,
+                &mut sub.route,
+            )
         };
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc as i32)).context("NotifyRouteChange2");

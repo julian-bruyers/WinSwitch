@@ -143,8 +143,16 @@ impl Backend for Windows {
         host::baseline(&p.uplink).map(Some)
     }
     fn inventory(&self) -> Result<Inventory> {
-        let adapters = access::netsh(&["show", "adapter"])?;
-        let bridges = access::netsh(&["list"])?;
+        let (adapters, bridges) = std::thread::scope(|scope| -> Result<_> {
+            let bridges = scope.spawn(|| access::netsh(&["list"]));
+            let adapters = access::netsh(&["show", "adapter"])?;
+            Ok((
+                adapters,
+                bridges
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Bridge query interrupted"))??,
+            ))
+        })?;
         parse::parse(&adapters, &bridges)
     }
     fn snapshot(&self, p: &Profile) -> Result<String> {

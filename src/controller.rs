@@ -124,8 +124,8 @@ pub fn start(p: &Profile, mode: Mode) -> Result<()> {
         "Run WinSwitch uninstall before selecting a non-autostart mode"
     );
     if mode == Mode::Background {
-        Windows.inventory()?.ready(p)?;
-        Windows.snapshot(p)?;
+        // The demand-start service validates and snapshots under the exclusive
+        // controller lock before creating the bridge. Do not duplicate it here.
         return crate::setup::install_session(p);
     }
     let mut worker = Command::new(std::env::current_exe()?)

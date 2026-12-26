@@ -101,19 +101,8 @@ fn print_host(s: &serde_json::Value) {
     }
 }
 pub fn dhcp(id: &str) -> Result<serde_json::Value> {
-    let script =
-        include_str!("../resources/windows/diagnose.ps1").replace("__GUID__", &devices::guid(id)?);
-    let out = access::capture(
-        r"WindowsPowerShell\v1.0\powershell.exe",
-        &["-NoProfile", "-NonInteractive", "-Command", &script],
-        20,
-    )?;
-    anyhow::ensure!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    Ok(serde_json::from_slice(&out.stdout)?)
+    let output = bridge::native::call("diagnose", &[&devices::guid(id)?], 20, None)?;
+    Ok(serde_json::from_str(&output)?)
 }
 pub fn doctor(machine: bool, detail: bool) -> Result<()> {
     let adapters = devices::enumerate()?;

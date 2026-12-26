@@ -8,7 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod dhcp;
 mod dns;
+mod events;
 pub mod host;
+mod mi;
+pub(crate) mod native;
 mod parse;
 mod reconnect;
 mod router;
@@ -62,7 +65,7 @@ pub trait Backend {
     fn prepare_dhcp(&self, _id: &str, _stop: &access::event::Event) -> Result<bool> {
         Ok(false)
     }
-    fn renew_lease(&self, _id: &str, _stop: &access::event::Event) -> Result<()> {
+    fn renew_lease(&self, _id: &str, _stop: &access::event::Event, _manual: bool) -> Result<()> {
         anyhow::bail!("DHCP unavailable")
     }
     fn host(&self, _s: &Session) -> Result<Option<host::Host>> {
@@ -93,44 +96,12 @@ pub trait Backend {
 pub struct Windows;
 impl Windows {
     fn snapshot_rows(ids: &BTreeSet<String>) -> Result<String> {
-        let adapters = devices::enumerate()?;
-        for id in ids {
-            ensure!(guid(id)? == *id, "Invalid physical adapter ID");
-            ensure!(
-                adapters
-                    .iter()
-                    .filter(|a| a.enabled && &a.guid == id)
-                    .count()
-                    == 1,
-                "Selected Ethernet adapter is missing or disabled: {id}"
-            );
-        }
-        // Only validated canonical GUIDs enter the fixed script.
-        let values = ids
-            .iter()
-            .map(|s| format!("'{s}'"))
-            .collect::<Vec<_>>()
-            .join(",");
-        let script =
-            include_str!("../resources/windows/snapshot.ps1").replace("__GUIDS__", &values);
-        let result = access::capture(
-            r"WindowsPowerShell\v1.0\powershell.exe",
-            &[
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &script,
-            ],
+        native::call(
+            "snapshot",
+            &ids.iter().map(String::as_str).collect::<Vec<_>>(),
             30,
-        )?;
-        ensure!(
-            result.status.success(),
-            "Cannot safely preserve IP settings: {}",
-            String::from_utf8_lossy(&result.stderr).trim()
-        );
-        let json = String::from_utf8(result.stdout)?;
-        Ok(json.trim().to_owned())
+            None,
+        )
     }
 }
 impl Backend for Windows {
@@ -138,10 +109,10 @@ impl Backend for Windows {
         router::solicit(s, stop)
     }
     fn prepare_dhcp(&self, id: &str, stop: &access::event::Event) -> Result<bool> {
-        dhcp::windows(id, stop, true)
+        dhcp::windows(id, stop, "prepare")
     }
-    fn renew_lease(&self, id: &str, stop: &access::event::Event) -> Result<()> {
-        dhcp::windows(id, stop, false).map(|_| ())
+    fn renew_lease(&self, id: &str, stop: &access::event::Event, manual: bool) -> Result<()> {
+        dhcp::windows(id, stop, if manual { "renew" } else { "acquire" }).map(|_| ())
     }
     fn host(&self, s: &Session) -> Result<Option<host::Host>> {
         host::read(s).map(Some)

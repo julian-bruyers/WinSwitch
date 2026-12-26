@@ -31,6 +31,8 @@ struct Args {
     worker: Vec<String>,
     #[arg(long,hide=true,num_args=3..)]
     resume: Vec<String>,
+    #[arg(long, hide = true, num_args=2..)]
+    network_helper: Vec<String>,
 }
 #[derive(Subcommand)]
 enum Action {
@@ -89,11 +91,15 @@ fn selection(args: &[String]) -> Result<(Profile, Mode)> {
 fn execute(a: Args) -> Result<()> {
     let internal = usize::from(a.service)
         + usize::from(!a.worker.is_empty())
-        + usize::from(!a.resume.is_empty());
+        + usize::from(!a.resume.is_empty())
+        + usize::from(!a.network_helper.is_empty());
     ensure!(
         internal == 0 || (internal == 1 && a.cmd.is_none() && !a.json),
         "Conflicting command roles"
     );
+    if !a.network_helper.is_empty() {
+        return crate::bridge::native::execute(&a.network_helper);
+    }
     if a.service {
         return service::dispatch(None);
     }

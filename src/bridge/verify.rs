@@ -149,7 +149,7 @@ mod tests {
     }
     struct Fake(RefCell<Inventory>, bool);
     impl Backend for Fake {
-        fn renew_lease(&self, id: &str, _: &access::event::Event) -> Result<()> {
+        fn renew_lease(&self, id: &str, _: &access::event::Event, _: bool) -> Result<()> {
             assert!(self.0.borrow().bridges.contains(id));
             Ok(())
         }
@@ -218,14 +218,14 @@ mod tests {
         let (b, p) = fixture();
         let session = apply(&b, &p, |_| Ok(())).unwrap();
         let stop = access::event::Event::new().unwrap();
-        dhcp::renew(&b, &session, &stop).unwrap();
+        dhcp::renew(&b, &session, &stop, false).unwrap();
         stop.set();
-        assert!(dhcp::renew(&b, &session, &stop).is_err());
+        assert!(dhcp::renew(&b, &session, &stop, true).is_err());
         stop.reset();
         b.0.borrow_mut().bridges.insert(id(8));
-        assert!(dhcp::renew(&b, &session, &stop).is_err());
+        assert!(dhcp::renew(&b, &session, &stop, false).is_err());
         b.0.borrow_mut().bridges.remove(&id(9));
-        assert!(dhcp::renew(&b, &session, &stop).is_err());
+        assert!(dhcp::renew(&b, &session, &stop, true).is_err());
         let saved = toml::to_string(&session).unwrap();
         assert!(!saved.contains("baseline"));
         assert!(

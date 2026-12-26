@@ -113,7 +113,7 @@ impl HostRecovery {
     }
     // An early snapshot can race address validation or provider startup.
     // If nothing was changed, keep the normal guarded check instead of
-    // immediately blocking the worker in a long CIM renewal.
+    // immediately blocking the worker in a long DHCP renewal.
     fn after_prepare(&mut self, changed: bool, now: Instant) -> Option<Duration> {
         let early = std::mem::take(&mut self.fast_start);
         if !changed && !early {
@@ -245,7 +245,7 @@ impl HostRecovery {
                 }
             }
             self.publish(j);
-            let result = bridge::dhcp::renew(b, s, stop);
+            let result = bridge::dhcp::renew(b, s, stop, manual);
             requests.0.lock().unwrap().take();
             self.recovery.in_progress = false;
             if stop.signalled() {
@@ -290,17 +290,7 @@ mod tests {
         let stop = Event::new()?;
         stop.set();
         let start = Instant::now();
-        let result = access::capture_until(
-            r"WindowsPowerShell\v1.0\powershell.exe",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Start-Sleep -Seconds 20",
-            ],
-            30,
-            Some(&stop),
-        );
+        let result = access::capture_until("ping.exe", &["-n", "20", "127.0.0.1"], 30, Some(&stop));
         assert_eq!(result.unwrap_err().to_string(), "Stopping");
         assert!(start.elapsed() < Duration::from_secs(5));
         Ok(())

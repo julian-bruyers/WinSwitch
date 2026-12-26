@@ -418,8 +418,12 @@ fn network(f: &mut Frame, a: &App, h: &crate::bridge::host::Host, area: Rect) {
     } else {
         format!("Waiting ({}/3)", h.recovery.attempts)
     };
-    let v6 = if h.ipv6.available {
+    let v6 = if h.ipv6.available && h.ipv6.default_route {
         "Available"
+    } else if h.ipv6.available {
+        "Local only"
+    } else if h.ipv6.discovery_attempts > 0 && h.ipv6.discovery_attempts < 3 {
+        "Discovering"
     } else {
         "Unavailable"
     };

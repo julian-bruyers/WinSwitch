@@ -20,12 +20,17 @@ attempt. A route on another interface never counts. IPv6 availability
 indicates a preferred non-link-local source address. Test actual internet
 reachability separately on the host and on each client.
 
-After a virtual adapter rebind, IPv6 may wait for a router advertisement
-even after IPv4 becomes ready. Confirm the IPv6 default route on the
-bridge itself before evaluating dual-stack connectivity.
+IPv6 discovery runs independently of DHCP. When the uplink previously
+had working IPv6, the controller can request a router advertisement
+after a virtual adapter rebind. It sends at most three ICMPv6 Router
+Solicitations on the verified bridge while the default route is missing.
+The host needs a preferred link-local address and Windows router discovery
+must be enabled. Windows assigns the addresses and routes. The controller
+waits for address and route notifications between attempts. Check
+`host.ipv6.default_route`, `discovery_attempts` and `last_error` in JSON.
 
 WinSwitch records the uplink configuration before creation. When IPv4
-worked there, the controller waits 10 seconds for Windows to initialize.
+worked there, the controller normally waits 10 seconds for Windows to initialize.
 On a DHCP uplink that previously had a usable address and default route,
 a new bridge may still have only a link-local address or no address.
 In that case WinSwitch tries one compatibility adjustment before renewing
@@ -34,7 +39,17 @@ offloading set to RxTxEnabled, it lets Windows compute those checksums
 and allows another 10 seconds for address acquisition. This may briefly
 interrupt forwarding while Windows rebinds the virtual adapter. Physical
 NICs, TCP and IPv6 offloads remain untouched. The change goes away with
-the virtual adapter. Manual renewal skips this adjustment.
+the virtual adapter. The controller stages both changes before requesting
+one virtual adapter restart. Manual renewal skips this adjustment.
+
+After observing a working DHCP lease and default route with software
+checksums, WinSwitch saves a hint under HKLM for the most recent matching
+setup. It stores interface GUIDs, driver versions, the OS build and revision,
+and whether IPv6 was working. With an exact match, WinSwitch can skip the
+first 10-second wait. It still checks bridge ownership and current settings.
+If the early attempt makes no change, the normal grace period and guarded
+check still apply. A successful adjustment cannot trigger a second rebind
+during the same startup. No cached address, route or DNS value is applied.
 
 If needed, WinSwitch requests up to three bridge-only DHCP renewals with 15 and
 30 seconds between attempts. Each helper has a 145-second deadline.

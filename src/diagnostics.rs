@@ -85,6 +85,13 @@ fn print_host(s: &serde_json::Value) {
             h.ipv6.available
         );
         println!(
+            "IPv6 default route: {}  Router discovery attempts: {}",
+            h.ipv6.default_route, h.ipv6.discovery_attempts
+        );
+        if let Some(reason) = h.ipv6.last_error {
+            println!("IPv6 discovery: {reason}");
+        }
+        println!(
             "DHCP attempts: {}  In progress: {}",
             h.recovery.attempts, h.recovery.in_progress
         );

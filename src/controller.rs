@@ -20,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::System::Threading::*;
+mod hardware;
 mod host_recovery;
 mod monitor;
 pub use host_recovery::status as host_status;
@@ -92,6 +93,18 @@ pub fn recover() -> Result<()> {
 pub fn stop(id: &str) -> Result<()> {
     ensure!(access::admin(), "Run as administrator");
     ensure!(
+    // Also learn from a verified working session of a previous controller.
+    if let Ok(Some(j)) = journal()
+        && j.id == id
+        && confirmed(&j)
+        && let Ok(h) = bridge::host::read(&j.session)
+        && h.ipv4.dhcp_lease
+        && Windows
+            .inventory()
+            .is_ok_and(|i| bridge::check_active(&i, &j.session))
+    {
+        hardware::learn(&j.session, &h);
+    }
         access::ipc::request(Request::Stop(id.to_owned()))? == "Stopping",
         "Session changed"
     );

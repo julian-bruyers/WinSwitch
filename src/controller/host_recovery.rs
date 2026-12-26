@@ -93,6 +93,8 @@ pub(super) struct HostRecovery {
     retry: Option<Instant>,
     startup_fix: bool,
     recovery: Recovery,
+    fast_start: bool,
+    learned: Option<bool>,
     previous: Option<Report>,
 }
 impl HostRecovery {
@@ -109,6 +111,21 @@ impl HostRecovery {
             )
     }
     fn plan(&mut self, h: &mut Host, now: Instant, manual: bool) -> bool {
+    // An early snapshot can race address validation or provider startup.
+    // If nothing was changed, keep the normal guarded check instead of
+    // immediately blocking the worker in a long CIM renewal.
+    fn after_prepare(&mut self, changed: bool, now: Instant) -> Option<Duration> {
+        let early = std::mem::take(&mut self.fast_start);
+        if !changed && !early {
+            return None;
+        }
+        self.startup_fix = !changed;
+        self.recovery.attempts = 0;
+        self.recovery.in_progress = false;
+        let delay = Duration::from_secs(DELAYS[0]);
+        self.retry = Some(now + delay);
+        Some(delay)
+    }
         if h.ipv4.state == State::Ready {
             self.startup_fix = false;
             self.expected = true;
@@ -134,7 +151,12 @@ impl HostRecovery {
             let Some(delay) = DELAYS.get(self.recovery.attempts as usize) else {
                 return false;
             };
-            let deadline = self.retry.get_or_insert(now + Duration::from_secs(*delay));
+            let fast = self.startup_fix
+                && self.fast_start
+                && matches!(h.ipv4.state, State::LinkLocalOnly | State::WaitingForDhcp);
+            let deadline = self
+                .retry
+                .get_or_insert(now + Duration::from_secs(if fast { 0 } else { *delay }));
             if now < *deadline {
                 return false;
             }
@@ -170,6 +192,7 @@ impl HostRecovery {
             *self = Self {
                 bridge: id.to_owned(),
                 expected: base.is_some_and(|x| x.had_valid_ipv4 || x.had_default_route),
+                fast_start: hardware::known(s).is_some(),
                 route_expected: base.is_some_and(|x| x.had_default_route),
                 startup_fix: base
                     .is_some_and(|x| x.dhcp_enabled && x.had_valid_ipv4 && x.had_default_route),
@@ -190,6 +213,15 @@ impl HostRecovery {
             }
         };
         let (run, manual) = {
+        let dual = host.ipv6.available && host.ipv6.default_route;
+        if host.ipv4.dhcp_lease
+            && host.ipv4.state == State::Ready
+            && host.ipv4.default_route
+            && self.learned != Some(dual)
+        {
+            hardware::learn(s, &host);
+            self.learned = Some(dual);
+        }
             let mut slot = requests.0.lock().unwrap();
             let manual = slot.take().as_deref() == Some(id);
             let run = self.plan(&mut host, Instant::now(), manual);
@@ -200,20 +232,15 @@ impl HostRecovery {
         };
         if run {
             if self.take_startup_fix(&host, manual) {
-                match bridge::dhcp::prepare(b, s, stop) {
-                    Ok(true) => {
-                        // Windows starts address acquisition when the virtual NIC
-                        // rebinds. Give it a fresh grace period before renew.
-                        requests.0.lock().unwrap().take();
-                        self.recovery = Recovery::default();
-                        self.retry = Some(Instant::now() + Duration::from_secs(DELAYS[0]));
-                        self.publish(j);
-                        return Some(Duration::from_secs(DELAYS[0]));
-                    }
-                    Ok(false) => {}
-                    Err(e) => {
-                        self.recovery.last_error = Some(format!("Bridge checksum settings: {e}"))
-                    }
+                let result = bridge::dhcp::prepare(b, s, stop);
+                self.recovery.last_error = result
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("Bridge checksum settings: {e}"));
+                if let Some(wait) = self.after_prepare(result.unwrap_or(false), Instant::now()) {
+                    requests.0.lock().unwrap().take();
+                    self.publish(j);
+                    return Some(wait);
                 }
             }
             self.publish(j);
@@ -297,6 +324,63 @@ mod tests {
     }
     #[test]
     fn retries_are_bounded_despite_own_events() {
+    #[test]
+    fn learned_settings_skip_only_initial_grace() {
+        let mut h = sample(State::LinkLocalOnly);
+        let now = Instant::now();
+        let mut r = HostRecovery {
+            fast_start: true,
+            expected: true,
+            startup_fix: true,
+            ..Default::default()
+        };
+        assert!(r.plan(&mut h, now, false));
+        assert!(r.take_startup_fix(&h, false));
+        r.recovery.in_progress = false;
+        assert!(!r.plan(&mut h, now, false));
+        assert_eq!(r.retry, Some(now + Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn early_noop_preserves_one_normal_check_before_renewal() {
+        let mut r = HostRecovery {
+            fast_start: true,
+            expected: true,
+            startup_fix: true,
+            ..Default::default()
+        };
+        let mut h = sample(State::WaitingForDhcp);
+        let now = Instant::now();
+        assert!(r.plan(&mut h, now, false));
+        assert!(r.take_startup_fix(&h, false));
+        let wait = r.after_prepare(false, now).unwrap();
+        assert_eq!(wait, Duration::from_secs(10));
+        assert_eq!(r.recovery, Recovery::default());
+        h.ipv4.state = State::LinkLocalOnly;
+        assert!(!r.plan(&mut h, now, false));
+        assert!(r.plan(&mut h, now + wait, false));
+        assert!(r.take_startup_fix(&h, false));
+        assert_eq!(r.after_prepare(false, now + wait), None);
+        assert!(!r.take_startup_fix(&h, false));
+    }
+
+    #[test]
+    fn successful_early_fix_cannot_rebind_again() {
+        let mut r = HostRecovery {
+            fast_start: true,
+            expected: true,
+            startup_fix: true,
+            ..Default::default()
+        };
+        let mut h = sample(State::WaitingForDhcp);
+        let now = Instant::now();
+        assert!(r.plan(&mut h, now, false));
+        assert!(r.take_startup_fix(&h, false));
+        let wait = r.after_prepare(true, now).unwrap();
+        assert!(r.plan(&mut h, now + wait, false));
+        assert!(!r.take_startup_fix(&h, false));
+    }
+
         for state in [
             State::LinkLocalOnly,
             State::MissingDefaultRoute,

@@ -3,6 +3,8 @@ use anyhow::bail;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default)]
+    pub baseline: Option<host::HostBaseline>,
     pub profile: Profile,
     pub original: String,
     pub bridge: Option<String>,
@@ -50,6 +52,7 @@ pub fn apply(
     let mut s = Session {
         profile: p.clone(),
         original: b.snapshot(p)?,
+        baseline: b.baseline(p)?,
         bridge: None,
         members: BTreeSet::new(),
         pending: Some("create".into()),
@@ -146,6 +149,10 @@ mod tests {
     }
     struct Fake(RefCell<Inventory>, bool);
     impl Backend for Fake {
+        fn renew_lease(&self, id: &str, _: &access::event::Event) -> Result<()> {
+            assert!(self.0.borrow().bridges.contains(id));
+            Ok(())
+        }
         fn inventory(&self) -> Result<Inventory> {
             Ok(self.0.borrow().clone())
         }
@@ -206,6 +213,29 @@ mod tests {
             },
         )
     }
+    #[test]
+    fn renew_refuses_foreign_changed_or_stopping_bridge() {
+        let (b, p) = fixture();
+        let session = apply(&b, &p, |_| Ok(())).unwrap();
+        let stop = access::event::Event::new().unwrap();
+        dhcp::renew(&b, &session, &stop).unwrap();
+        stop.set();
+        assert!(dhcp::renew(&b, &session, &stop).is_err());
+        stop.reset();
+        b.0.borrow_mut().bridges.insert(id(8));
+        assert!(dhcp::renew(&b, &session, &stop).is_err());
+        b.0.borrow_mut().bridges.remove(&id(9));
+        assert!(dhcp::renew(&b, &session, &stop).is_err());
+        let saved = toml::to_string(&session).unwrap();
+        assert!(!saved.contains("baseline"));
+        assert!(
+            toml::from_str::<Session>(&saved)
+                .unwrap()
+                .baseline
+                .is_none()
+        );
+    }
+
     #[test]
     fn reconnects_all_returning_ports_including_uplink() {
         let (b, p) = fixture();

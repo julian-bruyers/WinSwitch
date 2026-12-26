@@ -6,7 +6,9 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod dhcp;
 mod dns;
+pub mod host;
 mod parse;
 mod reconnect;
 mod verify;
@@ -53,6 +55,18 @@ impl Inventory {
 }
 
 pub trait Backend {
+    fn prepare_dhcp(&self, _id: &str, _stop: &access::event::Event) -> Result<bool> {
+        Ok(false)
+    }
+    fn renew_lease(&self, _id: &str, _stop: &access::event::Event) -> Result<()> {
+        anyhow::bail!("DHCP unavailable")
+    }
+    fn host(&self, _s: &Session) -> Result<Option<host::Host>> {
+        Ok(None)
+    }
+    fn baseline(&self, _p: &Profile) -> Result<Option<host::HostBaseline>> {
+        Ok(None)
+    }
     fn inventory(&self) -> Result<Inventory>;
     fn snapshot(&self, profile: &Profile) -> Result<String>;
     fn check_returning(&self, session: &Session, id: &str) -> Result<()>;
@@ -116,6 +130,18 @@ impl Windows {
     }
 }
 impl Backend for Windows {
+    fn prepare_dhcp(&self, id: &str, stop: &access::event::Event) -> Result<bool> {
+        dhcp::windows(id, stop, true)
+    }
+    fn renew_lease(&self, id: &str, stop: &access::event::Event) -> Result<()> {
+        dhcp::windows(id, stop, false).map(|_| ())
+    }
+    fn host(&self, s: &Session) -> Result<Option<host::Host>> {
+        host::read(s).map(Some)
+    }
+    fn baseline(&self, p: &Profile) -> Result<Option<host::HostBaseline>> {
+        host::baseline(&p.uplink).map(Some)
+    }
     fn inventory(&self) -> Result<Inventory> {
         let adapters = access::netsh(&["show", "adapter"])?;
         let bridges = access::netsh(&["list"])?;

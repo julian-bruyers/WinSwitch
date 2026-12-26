@@ -64,7 +64,11 @@ pub(crate) fn reconnect(
             if step.pending.is_some() {
                 ensure!(!cancelled(), "Stopping");
             }
-            persist(step)
+            let mut next = step.clone();
+            if s.baseline.is_some() {
+                next.baseline = s.baseline.clone();
+            }
+            persist(&next)
         })?;
         return Ok(());
     }

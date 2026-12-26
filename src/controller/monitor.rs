@@ -127,6 +127,7 @@ mod tests {
             ports: [id(2)].into(),
         };
         let session = Session {
+            baseline: None,
             members: profile.members(),
             profile,
             original: String::new(),

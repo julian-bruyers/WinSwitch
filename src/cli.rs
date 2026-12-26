@@ -39,7 +39,19 @@ enum Action {
     /// Read saved session and controller status.
     Status,
     /// Check privileges, adapter eligibility and Windows bridge support.
-    Doctor,
+    Doctor {
+        /// Inspect DHCP service, bridge bindings, addresses and errors without capturing packets.
+        #[arg(long)]
+        dhcp: bool,
+    },
+    /// Ask the verified controller to renew only the bridge IPv4 lease.
+    Renew,
+    /// Start a background session until reboot using explicit Ethernet GUIDs (administrator).
+    Background {
+        uplink: String,
+        #[arg(required=true,num_args=1..)]
+        ports: Vec<String>,
+    },
     /// Stop the currently managed switch (administrator).
     Stop,
     /// Retry verified cleanup after an interruption (administrator).
@@ -121,10 +133,24 @@ fn execute(a: Args) -> Result<()> {
             }
         }
         Some(Action::Status) => diagnostics::print_status(a.json)?,
-        Some(Action::Doctor) => diagnostics::doctor(a.json)?,
+        Some(Action::Doctor { dhcp }) => diagnostics::doctor(a.json, dhcp)?,
         Some(action) => {
             ensure!(!a.json, "Use --json only with diagnostic commands");
             match action {
+                Action::Renew => {
+                    controller::renew(&controller::journal()?.context("No session")?)?;
+                    println!("DHCP renewal queued. Check WinSwitch status for the result.");
+                }
+                Action::Background { uplink, ports } => {
+                    let profile = Profile {
+                        uplink: devices::guid(&uplink)?,
+                        ports: ports
+                            .iter()
+                            .map(|p| devices::guid(p))
+                            .collect::<Result<_>>()?,
+                    };
+                    controller::start(&profile, Mode::Background)?;
+                }
                 Action::Stop => {
                     controller::stop(&controller::journal()?.context("No session")?.id)?
                 }

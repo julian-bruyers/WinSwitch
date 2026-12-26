@@ -21,7 +21,7 @@ use windows_sys::Win32::{
         IpHelper::*,
         Ndis::{GUID_DEVINTERFACE_NET, NET_LUID_LH},
     },
-    Networking::WinSock::AF_UNSPEC,
+    Networking::WinSock::{AF_INET, AF_UNSPEC},
     System::Power::*,
     UI::WindowsAndMessaging::{
         DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
@@ -69,7 +69,6 @@ pub(crate) struct Inbox {
 }
 
 impl Inbox {
-    #[cfg(test)]
     pub fn recheck(&self) {
         self.signal(None);
     }
@@ -153,6 +152,27 @@ unsafe extern "system" fn ip_change(
     notify(context, luid);
 }
 
+unsafe extern "system" fn address_change(
+    context: *const c_void,
+    row: *const MIB_UNICASTIPADDRESS_ROW,
+    _: MIB_NOTIFICATION_TYPE,
+) {
+    notify(
+        context,
+        unsafe { row.as_ref().map(|r| r.InterfaceLuid.Value) }.filter(|v| *v != 0),
+    );
+}
+unsafe extern "system" fn route_change(
+    context: *const c_void,
+    row: *const MIB_IPFORWARD_ROW2,
+    _: MIB_NOTIFICATION_TYPE,
+) {
+    notify(
+        context,
+        unsafe { row.as_ref().map(|r| r.InterfaceLuid.Value) }.filter(|v| *v != 0),
+    );
+}
+
 unsafe extern "system" fn pnp_change(
     _: HCMNOTIFICATION,
     context: *const c_void,
@@ -180,6 +200,8 @@ pub(crate) struct Subscription {
     pub inbox: Arc<Inbox>,
     key: usize,
     ip: HANDLE,
+    address: HANDLE,
+    route: HANDLE,
     pnp: HCMNOTIFICATION,
     power: HANDLE,
     power_params: Box<DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS>,
@@ -195,6 +217,8 @@ impl Subscription {
             inbox: Arc::new(Inbox::new()?),
             key: NEXT.fetch_add(1, Ordering::Relaxed),
             ip: null_mut(),
+            address: null_mut(),
+            route: null_mut(),
             pnp: null_mut(),
             power: null_mut(),
             power_params: Box::default(),
@@ -206,6 +230,25 @@ impl Subscription {
         };
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc as i32)).context("NotifyIpInterfaceChange");
+        }
+        let rc = unsafe {
+            NotifyUnicastIpAddressChange(
+                AF_UNSPEC,
+                Some(address_change),
+                context,
+                false,
+                &mut sub.address,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc as i32))
+                .context("NotifyUnicastIpAddressChange");
+        }
+        let rc = unsafe {
+            NotifyRouteChange2(AF_INET, Some(route_change), context, false, &mut sub.route)
+        };
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc as i32)).context("NotifyRouteChange2");
         }
         let mut filter = CM_NOTIFY_FILTER {
             cbSize: size_of::<CM_NOTIFY_FILTER>() as u32,
@@ -251,8 +294,10 @@ impl Drop for Subscription {
             if !self.pnp.is_null() {
                 CM_Unregister_Notification(self.pnp);
             }
-            if !self.ip.is_null() {
-                CancelMibChangeNotify2(self.ip);
+            for handle in [self.route, self.address, self.ip] {
+                if !handle.is_null() {
+                    CancelMibChangeNotify2(handle);
+                }
             }
         }
     }

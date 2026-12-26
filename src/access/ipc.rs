@@ -27,6 +27,7 @@ const PIPE: &str = r"\\.\pipe\WinSwitch-v1";
 pub enum Request {
     Status,
     Stop(String),
+    Renew(String, String),
 }
 
 pub struct Endpoint(File);
@@ -199,7 +200,11 @@ mod tests {
         let acl = "D:P(A;;GA;;;OW)";
         let mut endpoint = Endpoint::create(&name, acl)?;
         assert!(Endpoint::create(&name, acl).is_err());
-        for request in [Request::Status, Request::Stop("two".into())] {
+        for request in [
+            Request::Status,
+            Request::Renew("one".into(), "bridge".into()),
+            Request::Stop("two".into()),
+        ] {
             let expected = format!("{request:?}");
             let path = name.clone();
             let child = thread::spawn(move || exchange(&path, request));

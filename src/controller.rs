@@ -20,7 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::System::Threading::*;
+mod host_recovery;
 mod monitor;
+pub use host_recovery::status as host_status;
 pub mod recovery;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -65,6 +67,21 @@ pub struct Journal {
 
 pub fn journal() -> Result<Option<Journal>> {
     settings::load(SESSION)
+}
+pub fn renew(j: &Journal) -> Result<()> {
+    ensure!(access::admin(), "Run WinSwitch renew as administrator");
+    let id = j.session.bridge.clone().context("Waiting for bridge")?;
+    ensure!(
+        bridge::check_active(&Windows.inventory()?, &j.session),
+        "Bridge membership changed"
+    );
+    ensure!(
+        bridge::host::read(&j.session)?.can_renew(),
+        "Check the link, address conflicts and DHCP settings"
+    );
+    let reply = access::ipc::request(Request::Renew(j.id.clone(), id))?;
+    ensure!(reply == "Queued", "{reply}");
+    Ok(())
 }
 pub fn recover() -> Result<()> {
     ensure!(access::admin(), "Run as administrator");
@@ -250,6 +267,14 @@ pub(crate) fn run(p: Profile, mode: Mode, pid: u32, stop: &Event) -> Result<()> 
         }
         match endpoint.serve(&wake, |r| match r {
             Request::Status => format!("{:?} {}", mode, j.id),
+            Request::Renew(session, bridge) if session == j.id => {
+                if monitor.renew(&bridge) {
+                    changes.inbox.recheck();
+                    "Queued".into()
+                } else {
+                    "Already renewing or bridge changed".into()
+                }
+            }
             Request::Stop(id) if j.id == id => {
                 requested = true;
                 "Stopping".into()
@@ -266,6 +291,7 @@ pub(crate) fn run(p: Profile, mode: Mode, pid: u32, stop: &Event) -> Result<()> 
     }
     // Stop reconnecting before cleanup can remove a bridge.
     let stopped = monitor.stop();
+    host_recovery::clear();
     drop(changes);
     recovery::restore_saved()?;
     stopped?;

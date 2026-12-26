@@ -3,6 +3,7 @@ use crate::devices::{self, notifications::Inbox};
 use std::sync::{Arc, Mutex};
 
 struct State {
+    requests: host_recovery::Requests,
     journal: Mutex<Journal>,
     stop: Event,
 }
@@ -18,7 +19,24 @@ impl State {
         Ok(())
     }
 
-    fn watch(&self, backend: &impl Backend, inbox: &Inbox, mut configure: bool) -> Result<()> {
+    fn watch(&self, backend: &(impl Backend + Sync), inbox: &Inbox, configure: bool) -> Result<()> {
+        // A slow Windows DHCP provider must not delay USB reattachment or IPC.
+        thread::scope(|scope| {
+            let (send, recv) = std::sync::mpsc::channel();
+            scope.spawn(|| host_recovery::watch(backend, &self.requests, &self.stop, recv));
+            let result = self.reconcile(backend, inbox, configure, send);
+            self.stop.set();
+            result
+        })
+    }
+
+    fn reconcile(
+        &self,
+        backend: &impl Backend,
+        inbox: &Inbox,
+        mut configure: bool,
+        send: std::sync::mpsc::Sender<Option<Journal>>,
+    ) -> Result<()> {
         let mut warning = None;
         let stopped = || self.stop.signalled();
         // Subscriptions are live before this first reconciliation. Changes that
@@ -57,8 +75,14 @@ impl State {
             } else {
                 None
             };
-            let bridge = self.journal.lock().unwrap().session.bridge.clone();
-            if !inbox.wait(&self.stop, retry, &session.profile, bridge.as_deref())? {
+            let current = self.journal.lock().unwrap().clone();
+            send.send(warning.is_none().then(|| current.clone()))?;
+            if !inbox.wait(
+                &self.stop,
+                retry,
+                &session.profile,
+                current.session.bridge.as_deref(),
+            )? {
                 break;
             }
         }
@@ -73,8 +97,15 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
+    pub(super) fn renew(&self, id: &str) -> bool {
+        let current = self.state.journal.lock().unwrap().clone();
+        current.session.bridge.as_deref() == Some(id)
+            && current.session.pending.is_none()
+            && self.state.requests.enqueue(id)
+    }
     pub(super) fn start(j: &Journal, resume: bool, inbox: Arc<Inbox>, stop: Event) -> Self {
         let state = Arc::new(State {
+            requests: Default::default(),
             journal: Mutex::new(j.clone()),
             stop,
         });
@@ -152,6 +183,7 @@ mod tests {
         };
         let (tx, rx) = mpsc::channel();
         let state = Arc::new(State {
+            requests: Default::default(),
             journal: Mutex::new(Journal {
                 id: "test".into(),
                 mode: Mode::Background,

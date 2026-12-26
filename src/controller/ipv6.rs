@@ -32,7 +32,7 @@ struct Discovery {
     expected: bool,
     attempts: u8,
     next: Option<Instant>,
-    had_v4: bool,
+    last_request: Option<Instant>,
 }
 
 impl Discovery {
@@ -41,6 +41,7 @@ impl Discovery {
             self.expected = true;
             self.next = None;
             self.attempts = 0;
+            self.last_request = None;
             return false;
         }
         if !self.expected || !h.link || !h.uplink_connected || h.ipv6.link_local.is_none() {
@@ -50,15 +51,19 @@ impl Discovery {
         if self.attempts >= 3 {
             return false;
         }
-        let ready = h.ipv4.default_route && h.ipv4.dhcp_lease;
-        // The last attempt can follow the IPv4 adapter rebind. When IPv4
-        // recovers earlier, there is no need to wait out the long deadline.
-        if ready && !self.had_v4 && self.attempts == 2 {
-            self.next = self.next.map(|at| at.min(now + Duration::from_secs(4)));
+        // A DHCP route is evidence that forwarding has started. Count the
+        // minimum interval from the preceding solicitation, not from DHCP.
+        let mut at = *self.next.get_or_insert(now + Duration::from_secs(2));
+        if let Some(sent) = self.last_request {
+            let earliest = sent + Duration::from_secs(4);
+            at = if self.attempts == 2 && h.ipv4.default_route && h.ipv4.dhcp_lease {
+                earliest
+            } else {
+                at.max(earliest)
+            };
+            self.next = Some(at);
         }
-        self.had_v4 = ready;
-        let at = self.next.get_or_insert(now + Duration::from_secs(2));
-        if now < *at {
+        if now < at {
             return false;
         }
         self.next = None;
@@ -81,6 +86,8 @@ impl Discovery {
         if self.due(&h, Instant::now()) && !stop.signalled() {
             // Failures are nonfatal. Windows remains responsible for SLAAC.
             let result = b.solicit_router(s, stop);
+            let sent = Instant::now();
+            self.last_request = Some(sent);
             let _ = settings::save(
                 REPORT,
                 &Report {
@@ -91,12 +98,12 @@ impl Discovery {
                 },
             );
             if self.attempts < 3 {
-                let delay = if self.attempts == 2 && !self.had_v4 {
+                let delay = if self.attempts == 2 && !(h.ipv4.default_route && h.ipv4.dhcp_lease) {
                     18
                 } else {
                     4
                 };
-                self.next = Some(Instant::now() + Duration::from_secs(delay));
+                self.next = Some(sent + Duration::from_secs(delay));
             }
         }
         self.next
@@ -131,6 +138,32 @@ pub(super) fn watch(b: &impl Backend, stop: &Event, recv: Receiver<Option<Journa
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dhcp_wakes_the_final_request_without_resetting_the_interval() {
+        let sent = Instant::now();
+        let mut h = Host {
+            link: true,
+            uplink_connected: true,
+            ..Default::default()
+        };
+        h.ipv6.link_local = Some("fe80::1".parse().unwrap());
+        h.ipv4.default_route = true;
+        let waiting = || Discovery {
+            expected: true,
+            attempts: 2,
+            last_request: Some(sent),
+            next: Some(sent + Duration::from_secs(18)),
+            ..Default::default()
+        };
+        assert!(!waiting().due(&h, sent + Duration::from_secs(12)));
+        h.ipv4.dhcp_lease = true;
+        assert!(waiting().due(&h, sent + Duration::from_secs(12)));
+        let mut early = waiting();
+        assert!(!early.due(&h, sent + Duration::from_secs(1)));
+        assert_eq!(early.next, Some(sent + Duration::from_secs(4)));
+        assert!(early.due(&h, sent + Duration::from_secs(4)));
+        assert!(!early.due(&h, sent + Duration::from_secs(80)));
+    }
     #[test]
     fn only_expected_networks_and_at_most_three_requests() {
         let mut d = Discovery::default();

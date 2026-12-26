@@ -11,6 +11,7 @@ mod dns;
 pub mod host;
 mod parse;
 mod reconnect;
+mod router;
 mod verify;
 pub(crate) use reconnect::reconnect;
 pub use verify::{Session, apply, check_active, restore};
@@ -55,6 +56,9 @@ impl Inventory {
 }
 
 pub trait Backend {
+    fn solicit_router(&self, _s: &Session, _stop: &access::event::Event) -> Result<()> {
+        Ok(())
+    }
     fn prepare_dhcp(&self, _id: &str, _stop: &access::event::Event) -> Result<bool> {
         Ok(false)
     }
@@ -130,6 +134,9 @@ impl Windows {
     }
 }
 impl Backend for Windows {
+    fn solicit_router(&self, s: &Session, stop: &access::event::Event) -> Result<()> {
+        router::solicit(s, stop)
+    }
     fn prepare_dhcp(&self, id: &str, stop: &access::event::Event) -> Result<bool> {
         dhcp::windows(id, stop, true)
     }

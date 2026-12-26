@@ -34,6 +34,7 @@ pub fn status(j: &Journal) -> Host {
         h.recovery = report.recovery;
         h.expect(report.expected, report.route_expected);
     }
+    ipv6::status(j, &mut h);
     h
 }
 #[derive(Default)]
@@ -92,9 +93,9 @@ pub(super) struct HostRecovery {
     route_expected: bool,
     retry: Option<Instant>,
     startup_fix: bool,
-    recovery: Recovery,
     fast_start: bool,
     learned: Option<bool>,
+    recovery: Recovery,
     previous: Option<Report>,
 }
 impl HostRecovery {
@@ -110,7 +111,6 @@ impl HostRecovery {
                 State::LinkLocalOnly | State::WaitingForDhcp
             )
     }
-    fn plan(&mut self, h: &mut Host, now: Instant, manual: bool) -> bool {
     // An early snapshot can race address validation or provider startup.
     // If nothing was changed, keep the normal guarded check instead of
     // immediately blocking the worker in a long CIM renewal.
@@ -126,6 +126,7 @@ impl HostRecovery {
         self.retry = Some(now + delay);
         Some(delay)
     }
+    fn plan(&mut self, h: &mut Host, now: Instant, manual: bool) -> bool {
         if h.ipv4.state == State::Ready {
             self.startup_fix = false;
             self.expected = true;
@@ -191,8 +192,8 @@ impl HostRecovery {
             let base = s.baseline.as_ref();
             *self = Self {
                 bridge: id.to_owned(),
-                expected: base.is_some_and(|x| x.had_valid_ipv4 || x.had_default_route),
                 fast_start: hardware::known(s).is_some(),
+                expected: base.is_some_and(|x| x.had_valid_ipv4 || x.had_default_route),
                 route_expected: base.is_some_and(|x| x.had_default_route),
                 startup_fix: base
                     .is_some_and(|x| x.dhcp_enabled && x.had_valid_ipv4 && x.had_default_route),
@@ -212,7 +213,6 @@ impl HostRecovery {
                     .map(|at| at.saturating_duration_since(Instant::now()));
             }
         };
-        let (run, manual) = {
         let dual = host.ipv6.available && host.ipv6.default_route;
         if host.ipv4.dhcp_lease
             && host.ipv4.state == State::Ready
@@ -222,6 +222,7 @@ impl HostRecovery {
             hardware::learn(s, &host);
             self.learned = Some(dual);
         }
+        let (run, manual) = {
             let mut slot = requests.0.lock().unwrap();
             let manual = slot.take().as_deref() == Some(id);
             let run = self.plan(&mut host, Instant::now(), manual);
@@ -266,6 +267,7 @@ impl HostRecovery {
     }
 }
 pub(super) fn clear() {
+    ipv6::clear();
     let _ = settings::clear(REPORT);
 }
 
@@ -323,8 +325,6 @@ mod tests {
         assert!(!fresh().take_startup_fix(&sample(State::MissingDefaultRoute), false));
     }
     #[test]
-    fn retries_are_bounded_despite_own_events() {
-    #[test]
     fn learned_settings_skip_only_initial_grace() {
         let mut h = sample(State::LinkLocalOnly);
         let now = Instant::now();
@@ -381,6 +381,8 @@ mod tests {
         assert!(!r.take_startup_fix(&h, false));
     }
 
+    #[test]
+    fn retries_are_bounded_despite_own_events() {
         for state in [
             State::LinkLocalOnly,
             State::MissingDefaultRoute,

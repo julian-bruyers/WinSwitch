@@ -23,8 +23,10 @@ impl State {
         // A slow Windows DHCP provider must not delay USB reattachment or IPC.
         thread::scope(|scope| {
             let (send, recv) = std::sync::mpsc::channel();
+            let (send6, recv6) = std::sync::mpsc::channel();
+            scope.spawn(|| ipv6::watch(backend, &self.stop, recv6));
             scope.spawn(|| host_recovery::watch(backend, &self.requests, &self.stop, recv));
-            let result = self.reconcile(backend, inbox, configure, send);
+            let result = self.reconcile(backend, inbox, configure, [send, send6]);
             self.stop.set();
             result
         })
@@ -35,7 +37,7 @@ impl State {
         backend: &impl Backend,
         inbox: &Inbox,
         mut configure: bool,
-        send: std::sync::mpsc::Sender<Option<Journal>>,
+        send: [std::sync::mpsc::Sender<Option<Journal>>; 2],
     ) -> Result<()> {
         let mut warning = None;
         let stopped = || self.stop.signalled();
@@ -76,7 +78,9 @@ impl State {
                 None
             };
             let current = self.journal.lock().unwrap().clone();
-            send.send(warning.is_none().then(|| current.clone()))?;
+            for worker in &send {
+                worker.send(warning.is_none().then(|| current.clone()))?;
+            }
             if !inbox.wait(
                 &self.stop,
                 retry,

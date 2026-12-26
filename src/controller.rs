@@ -22,6 +22,7 @@ use std::{
 use windows_sys::Win32::System::Threading::*;
 mod hardware;
 mod host_recovery;
+mod ipv6;
 mod monitor;
 pub use host_recovery::status as host_status;
 pub mod recovery;
@@ -92,7 +93,6 @@ pub fn recover() -> Result<()> {
 
 pub fn stop(id: &str) -> Result<()> {
     ensure!(access::admin(), "Run as administrator");
-    ensure!(
     // Also learn from a verified working session of a previous controller.
     if let Ok(Some(j)) = journal()
         && j.id == id
@@ -105,6 +105,7 @@ pub fn stop(id: &str) -> Result<()> {
     {
         hardware::learn(&j.session, &h);
     }
+    ensure!(
         access::ipc::request(Request::Stop(id.to_owned()))? == "Stopping",
         "Session changed"
     );

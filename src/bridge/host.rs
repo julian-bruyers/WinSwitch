@@ -167,7 +167,7 @@ fn up(row: &MIB_IF_ROW2) -> bool {
     row.OperStatus == IfOperStatusUp && row.MediaConnectState != MediaConnectStateDisconnected
 }
 
-fn adapter(luid: u64) -> Result<(bool, Vec<IpAddr>)> {
+pub(super) fn adapter(luid: u64) -> Result<(bool, Vec<IpAddr>)> {
     let mut size = 16384;
     for _ in 0..3 {
         let mut buf = vec![0u64; (size as usize).div_ceil(8)];

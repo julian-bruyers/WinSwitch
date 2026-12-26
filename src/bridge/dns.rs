@@ -29,35 +29,103 @@ pub(super) fn read(profile: &Profile, snapshot: &str) -> Result<BTreeMap<String,
     Ok(result)
 }
 
-fn script(id: &str, servers: &[IpAddr], physical: bool) -> Result<String> {
-    ensure!(!servers.is_empty(), "No DNS settings to transfer");
-    let values = servers
+pub(super) fn manual(id: &str) -> Result<Vec<IpAddr>> {
+    use windows_sys::Win32::{Foundation::ERROR_FILE_NOT_FOUND, System::Registry::*};
+    let mut servers = Vec::new();
+    for stack in ["Tcpip", "Tcpip6"] {
+        let path = access::wide(&format!(
+            r"SYSTEM\CurrentControlSet\Services\{stack}\Parameters\Interfaces\{}",
+            guid(id)?
+        ));
+        let mut data = [0u16; 2048];
+        let mut size = size_of_val(&data) as u32;
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                path.as_ptr(),
+                windows_sys::core::w!("NameServer"),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                data.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if rc == ERROR_FILE_NOT_FOUND {
+            continue;
+        }
+        if rc != 0 {
+            return Err(std::io::Error::from_raw_os_error(rc as i32).into());
+        }
+        let list = String::from_utf16(&data[..size as usize / 2])?;
+        for entry in list
+            .trim_end_matches('\0')
+            .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+        {
+            let ip = entry.parse::<IpAddr>()?;
+            ensure!(
+                !matches!(ip,IpAddr::V6(v) if v.is_unicast_link_local()),
+                "Scoped DNS requires manual setup"
+            );
+            servers.push(ip);
+        }
+    }
+    Ok(servers)
+}
+
+fn family(servers: &[IpAddr], v6: bool) -> Vec<IpAddr> {
+    servers
         .iter()
-        .map(|ip| format!("'{ip}'"))
-        .collect::<Vec<_>>()
-        .join(",");
-    Ok(include_str!("../../resources/windows/dns.ps1")
-        .replace("__GUID__", &guid(id)?)
-        .replace("__PHYSICAL__", if physical { "$true" } else { "$false" })
-        .replace("__SERVERS__", &values))
+        .copied()
+        .filter(|ip| ip.is_ipv6() == v6)
+        .collect()
 }
 
 fn apply(id: &str, servers: &[IpAddr], physical: bool) -> Result<()> {
-    let action = script(id, servers, physical)?;
-    let result = access::capture(
-        r"WindowsPowerShell\v1.0\powershell.exe",
-        &[
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &action,
-        ],
-        30,
-    )?;
+    use windows_sys::Win32::NetworkManagement::IpHelper::*;
     ensure!(
-        result.status.success() && String::from_utf8_lossy(&result.stdout).trim() == "verified",
-        "DNS transfer failed on {id}. Check the adapter identity and current DNS settings."
+        access::admin() && !servers.is_empty(),
+        "Expected administrator and manual DNS"
+    );
+    let nic = host::interface(id)?;
+    ensure!(
+        (nic.InterfaceAndOperStatusFlags._bitfield & 1 != 0) == physical,
+        "DNS adapter identity changed"
+    );
+    let current = manual(id)?;
+    // Validate both families before writing either. A partially completed
+    // restore can be resumed without overwriting an outside change.
+    for v6 in [false, true] {
+        missing(&family(servers, v6), &family(&current, v6))?;
+    }
+    for v6 in [false, true] {
+        let expected = family(servers, v6);
+        if !missing(&expected, &family(&manual(id)?, v6))? {
+            continue;
+        }
+        let mut values = access::wide(
+            &expected
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        let settings = DNS_INTERFACE_SETTINGS {
+            Version: DNS_INTERFACE_SETTINGS_VERSION1,
+            Flags: (DNS_SETTING_NAMESERVER | if v6 { DNS_SETTING_IPV6 } else { 0 }) as u64,
+            NameServer: values.as_mut_ptr(),
+            ..Default::default()
+        };
+        let rc = unsafe { SetInterfaceDnsSettings(nic.InterfaceGuid, &settings) };
+        if rc != 0 {
+            return Err(std::io::Error::from_raw_os_error(rc as i32)).context("Set interface DNS");
+        }
+    }
+    let saved = manual(id)?;
+    let (_, active) = host::adapter(unsafe { nic.InterfaceLuid.Value })?;
+    ensure!(
+        saved == servers && servers.iter().all(|ip| active.contains(ip)),
+        "Windows did not confirm the requested DNS configuration for {id}"
     );
     Ok(())
 }
@@ -84,7 +152,7 @@ pub(super) fn verify_original(s: &Session) -> Result<()> {
     let saved = read(&s.profile, &s.original)?;
     let now = read(&s.profile, &current)?;
     let uplink = &s.profile.uplink;
-    if missing(&saved[uplink], &now[uplink])? {
+    if saved[uplink] != now[uplink] && !saved[uplink].is_empty() {
         apply(uplink, &saved[uplink], true)?;
     }
     ensure!(
@@ -114,11 +182,21 @@ mod tests {
         assert!(missing(&servers, &servers[1..]).is_err());
     }
     #[test]
-    fn dns_script_uses_typed_values() {
-        let id = "{00000000-0000-0000-0000-000000000001}";
-        let s = script(id, &["192.0.2.1".parse().unwrap()], false).unwrap();
-        assert!(s.contains("'192.0.2.1'") && s.contains(id) && !s.contains("__"));
-        assert!(script("unknown", &["192.0.2.1".parse().unwrap()], false).is_err());
+    fn never_merge_a_changed_family_during_partial_restore() {
+        let expected = ["192.0.2.1", "2001:db8::1"].map(|s| s.parse().unwrap());
+        let partial = &expected[..1];
+        assert!(missing(&family(&expected, true), &family(partial, true)).unwrap());
+        assert!(!missing(&family(&expected, false), &family(partial, false)).unwrap());
+        assert!(missing(&family(&expected, true), &["2001:db8::2".parse().unwrap()]).is_err());
+        assert!(missing(&[], partial).is_err());
+    }
+
+    #[test]
+    fn preserve_order_and_do_not_mix_families() {
+        let servers = ["192.0.2.2", "192.0.2.1", "2001:db8::1"].map(|s| s.parse().unwrap());
+        assert_eq!(family(&servers, false), servers[..2]);
+        assert_eq!(family(&servers, true), servers[2..]);
+        assert!(manual("invalid").is_err());
     }
     #[test]
     fn do_not_merge_manual_dns() {

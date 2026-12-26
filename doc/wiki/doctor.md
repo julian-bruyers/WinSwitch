@@ -27,7 +27,10 @@ binding can prevent startup. Do not remove those settings just to run a test.
 Check `status.host.ipv4` and `dhcp` together. An address in 169.254/16
 indicates link-local connectivity. The event list matches the bridge MAC,
 which can also belong to the uplink. Check timestamps before attributing
-an error to this session. A pending DHCP call can take over two minutes.
+an error to this session. The `renewal_interface_matched` field indicates
+whether IP Helper reports the current bridge GUID and index together.
+WinSwitch refuses renewal if this check fails. A pending DHCP call can
+take over two minutes.
 Use `WinSwitch renew` as administrator to request another attempt on the
 verified bridge. Check `WinSwitch status` afterwards. A queued request
 alone proves nothing about the lease.

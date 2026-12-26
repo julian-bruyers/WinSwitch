@@ -46,17 +46,31 @@ After observing a working DHCP lease and default route with software
 checksums, WinSwitch saves a hint under HKLM for the most recent matching
 setup. It stores interface GUIDs, driver versions, the OS build and revision,
 and whether IPv6 was working. With an exact match, WinSwitch can skip the
-first 10-second wait. It still checks bridge ownership and current settings.
+first 10-second wait. It checks bridge ownership and current settings before
+preparing a new virtual adapter. On a matching system, Windows can start
+acquiring addresses while WinSwitch transfers manual DNS settings. The
+controller still verifies DNS before confirming startup. A DHCP lease
+with a default route can wake the last IPv6 solicitation as soon as four
+seconds have elapsed since the previous request.
 If the early attempt makes no change, the normal grace period and guarded
 check still apply. A successful adjustment cannot trigger a second rebind
 during the same startup. No cached address, route or DNS value is applied.
 
+Windows address conflict detection does not restart the grace period.
+WinSwitch waits for address validation to finish before renewing. If the
+lease becomes usable in the meantime, the automatic request is skipped.
 If needed, WinSwitch requests up to three bridge-only DHCP renewals with 15 and
 30 seconds between attempts. Each helper has a 145-second deadline.
 The controller rechecks the result and waits for notifications when
 healthy or out of retries. A successful lease or physical link cycle
 allows a new recovery sequence. An IPv6-only baseline starts no DHCP
 recovery. A local network with no previous gateway requires none.
+
+The application uses native Windows Management Infrastructure for adapter
+queries and checksum settings, IP Helper for DNS and DHCP, and Windows
+Event Log for DHCP errors. Slow provider calls run in a time-limited
+WinSwitch process. The application still uses `netsh bridge` for bridge
+membership. The optional packet trace in the repository uses PowerShell.
 
 An older saved session can lack baseline information. In that case the
 display flags missing IPv4 conservatively. Automatic retries start only

@@ -30,6 +30,9 @@ fn state(app: &App) -> String {
         return "WORKING".into();
     }
     if let Some(j) = &app.saved {
+        if j.session.pending.is_none() && app.host.as_ref().is_some_and(|h| h.degraded()) {
+            return "DEGRADED".into();
+        }
         if !app.live {
             return "SAVED / VERIFY".into();
         }
@@ -123,6 +126,13 @@ fn chrome(f: &mut Frame, a: &App, title: Rect, path: Rect, footer: Rect) {
         a.help || a.saved.is_some() || a.job.is_some(),
         footer.width,
     ) {
+        (_, _, w) if a.saved.is_some() && !a.help && a.job.is_none() => {
+            if w >= 56 {
+                "[Q] Quit  [R] Retry DHCP  [D] Diagnostics"
+            } else {
+                "[Q] Quit  [R] DHCP  [D] Details"
+            }
+        }
         (_, true, _) | (Step::Review, _, _) => "[Q] Quit",
         (Step::Mode, _, _) => "[Q] Quit  [Space] Toggle mode",
         (_, _, 66..) => "[Q] Quit  [U] Set device as uplink  [Space] Toggle mode",
@@ -371,6 +381,64 @@ fn help(f: &mut Frame, area: Rect) {
     );
 }
 
+fn network(f: &mut Frame, a: &App, h: &crate::bridge::host::Host, area: Rect) {
+    use crate::bridge::host::HostIpv4State::*;
+    if let Some(text) = &a.details {
+        let text = format!(
+            "MAC  {}    Uplink up  {}\n{text}\n{}",
+            h.mac,
+            h.uplink_connected,
+            h.recovery.last_error.as_deref().unwrap_or("")
+        );
+        f.render_widget(
+            Paragraph::new(text)
+                .wrap(Wrap { trim: true })
+                .block(panel("Diagnostics  [D] Close")),
+            area,
+        );
+        return;
+    }
+    let rows = if area.height >= 11 { 4 } else { 2 };
+    let [table, info] = Layout::vertical([C::Min(6), C::Length(rows)]).areas(area);
+    devices(f, a, table);
+    let ip = match h.ipv4.state {
+        LinkLocalOnly => "APIPA".to_owned(),
+        s => format!("{s:?}"),
+    };
+    let dhcp = if h.recovery.in_progress {
+        format!("Retrying ({}/3)", h.recovery.attempts)
+    } else if !h.ipv4.dhcp_enabled {
+        "Disabled".into()
+    } else if h.ipv4.state == Ready {
+        "OK".into()
+    } else if h.recovery.attempts == 3 {
+        "Failed (3/3)".into()
+    } else if !h.ipv4.expected {
+        "Optional".into()
+    } else {
+        format!("Waiting ({}/3)", h.recovery.attempts)
+    };
+    let v6 = if h.ipv6.available {
+        "Available"
+    } else {
+        "Unavailable"
+    };
+    let color = if h.degraded() { GOLD } else { Color::Green };
+    let lines = if rows == 4 {
+        vec![
+            Line::raw(format!(" IPv4       {:<19} {ip}", h.cidr())).fg(color),
+            Line::raw(format!(" Gateway    {}", h.gateway())),
+            Line::raw(format!(" DHCP       {dhcp}")),
+            Line::raw(format!(" IPv6       {v6}")),
+        ]
+    } else {
+        vec![
+            Line::raw(format!(" IPv4 {}  GW {}", h.cidr(), h.gateway())).fg(color),
+            Line::raw(format!(" DHCP {dhcp}  IPv6 {v6}")),
+        ]
+    };
+    f.render_widget(Paragraph::new(lines), info);
+}
 pub(super) fn draw(f: &mut Frame, a: &App) {
     let area = f.area();
     if area.width < 46 || area.height < 14 {
@@ -396,6 +464,7 @@ pub(super) fn draw(f: &mut Frame, a: &App) {
     match a.step {
         Step::Mode => modes(f, a, body),
         Step::Review if a.saved.is_none() => review(f, a, body),
+        _ if a.host.is_some() => network(f, a, a.host.as_ref().unwrap(), body),
         _ => devices(f, a, body),
     }
     let warning = a.worker_error.as_ref().or(a.verification_error.as_ref());
@@ -405,6 +474,8 @@ pub(super) fn draw(f: &mut Frame, a: &App) {
         (msg.clone(), GOLD)
     } else if !a.message.is_empty() {
         (a.message.clone(), GOLD)
+    } else if a.host.as_ref().is_some_and(|h| h.degraded()) {
+        ("Host IPv4 unavailable. Check [D] Diagnostics.".into(), GOLD)
     } else if a.saved.is_some() {
         (
             format!(

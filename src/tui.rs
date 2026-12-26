@@ -23,6 +23,8 @@ enum Step {
 }
 #[derive(Default)]
 struct App {
+    host: Option<crate::bridge::host::Host>,
+    details: Option<String>,
     adapters: Vec<Adapter>,
     previous: Vec<Adapter>,
     seconds: f64,
@@ -44,6 +46,8 @@ struct App {
     job: Option<Receiver<Result<Outcome>>>,
 }
 enum Outcome {
+    Message(String),
+    Diagnostics(String),
     Started(Mode),
     Stopped,
 }
@@ -137,6 +141,7 @@ impl App {
         let warning_changed = warning != self.worker_error;
         self.worker_error = warning;
         if session_changed {
+            self.details = None;
             self.verification_error = None;
             self.step = if current.is_some() {
                 Step::Review
@@ -150,6 +155,7 @@ impl App {
             }
         }
         self.saved = current;
+        self.host = self.saved.as_ref().map(controller::host_status);
         self.installed = settings::load::<Profile>(settings::SERVICE)?.is_some();
         if let Some(j) = &self.saved {
             self.profile = j.session.profile.clone();
@@ -204,6 +210,11 @@ impl App {
         };
         self.job = None;
         self.message = match out {
+            Ok(Outcome::Message(s)) => s,
+            Ok(Outcome::Diagnostics(text)) => {
+                self.details = Some(text);
+                String::new()
+            }
             Ok(Outcome::Started(mode)) => {
                 self.owner = mode == Mode::Temporary;
                 self.live = true;

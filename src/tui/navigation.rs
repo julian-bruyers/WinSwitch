@@ -36,8 +36,28 @@ impl App {
             return Ok(false);
         }
         self.message.clear();
-        if self.saved.is_some() {
-            self.move_selection(code);
+        if let Some(record) = self.saved.clone() {
+            match code {
+                KeyCode::Char('r') => {
+                    self.details = None;
+                    self.launch(move || {
+                        controller::renew(&record)?;
+                        Ok(Outcome::Message("DHCP renewal queued.".into()))
+                    });
+                }
+                KeyCode::Esc => self.details = None,
+                KeyCode::Char('d') if self.details.is_some() => self.details = None,
+                KeyCode::Char('d') => {
+                    if let Some(id) = record.session.bridge {
+                        self.launch(move||{
+                        let d=crate::diagnostics::dhcp(&id)?;
+                        let filters=d["active_bindings"].as_array().into_iter().flatten().filter_map(|s|s.as_str()).collect::<Vec<_>>().join(", ");
+                        Ok(Outcome::Diagnostics(format!("DHCP client running  {}    IPv4 bound  {}\nLast DHCP event  {}\nBindings  {filters}",d["client_running"],d["ipv4_bound"],d["recent_errors_for_mac"][0])))
+                    })
+                    }
+                }
+                _ => self.move_selection(code),
+            }
             return Ok(false);
         }
         match self.step {

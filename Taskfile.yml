@@ -1,0 +1,62 @@
+version: '3'
+
+tasks:
+  default:
+    cmds:
+      - task --list
+  setup:
+    desc: Check the Windows build toolchain and application dependencies
+    cmds:
+      - cargo xtask setup {{.CLI_ARGS}}
+  help:
+    desc: Show the application help or help for one command
+    cmds:
+      - cargo xtask cli-help -- {{.CLI_ARGS}}
+  build:
+    desc: Build the portable executable in dist
+    cmds:
+      - cargo update --workspace --offline
+      - cargo xtask build {{default .CLI_ARGS .BUILD_ARGS}}
+  build:all:
+    desc: Build all supported release targets
+    cmds:
+      - task: build
+        vars: { BUILD_ARGS: '--all' }
+  build:win:
+    aliases: [build:windows]
+    desc: Build for Windows
+    cmds:
+      - task: build
+        vars: { BUILD_ARGS: '--select windows' }
+  build:win-amd64:
+    aliases: [build:windows-amd64, build:amd64]
+    desc: Build for Windows AMD64
+    cmds:
+      - task: build
+        vars: { BUILD_ARGS: '--select windows-amd64' }
+  install:
+    desc: Install a release copy in the user Cargo bin directory
+    cmds:
+      - cargo update --workspace --offline
+      - cargo xtask install
+  uninstall:
+    desc: Remove the verified local developer copy (supports --dry-run)
+    cmds:
+      - cargo xtask uninstall {{.CLI_ARGS}}
+  dev:
+    desc: Install and run a development build with optional arguments
+    cmds:
+      - cargo update --workspace --offline
+      - cargo xtask dev -- {{.CLI_ARGS}}
+  bundle:
+    desc: Verify the release executables and generate checksums
+    cmds:
+      - cargo xtask bundle {{.CLI_ARGS}}
+  test:
+    desc: Run offline-safe tests without changing network settings
+    cmds:
+      - cargo test --locked --profile nodebug --all-features
+  release:
+    desc: Validate the checkout and publish a new version on explicit request
+    cmds:
+      - python scripts/release.py {{.CLI_ARGS}}

@@ -1,11 +1,11 @@
 use anyhow::{Context, Result, bail};
 use std::{
     io::Read,
-    os::windows::process::CommandExt,
+    os::windows::{io::AsRawHandle, process::CommandExt},
     path::PathBuf,
     process::{Command, Output, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use windows_sys::Win32::{
     System::SystemInformation::GetSystemDirectoryW, UI::Shell::IsUserAnAdmin,
@@ -25,6 +25,14 @@ pub fn system(name: &str) -> PathBuf {
     PathBuf::from(String::from_utf16_lossy(&buf[..n])).join(name)
 }
 pub fn capture(name: &str, args: &[&str], seconds: u64) -> Result<Output> {
+    capture_until(name, args, seconds, None)
+}
+pub(crate) fn capture_until(
+    name: &str,
+    args: &[&str],
+    seconds: u64,
+    stop: Option<&event::Event>,
+) -> Result<Output> {
     let mut child = Command::new(system(name))
         .args(args)
         .creation_flags(0x08000000)
@@ -42,21 +50,25 @@ pub fn capture(name: &str, args: &[&str], seconds: u64) -> Result<Output> {
     }
     let out = drain(child.stdout.take().unwrap());
     let err = drain(child.stderr.take().unwrap());
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Output {
-                status,
-                stdout: out.join().unwrap()?,
-                stderr: err.join().unwrap()?,
-            });
+    let mut handles = Vec::new();
+    if let Some(s) = stop {
+        handles.push(s.handle());
+    }
+    handles.push(child.as_raw_handle());
+    let result = event::wait(&handles, Some(Duration::from_secs(seconds)));
+    if matches!(result, Ok(Some(i)) if i==handles.len()-1) {
+        Ok(Output {
+            status: child.wait()?,
+            stdout: out.join().unwrap()?,
+            stderr: err.join().unwrap()?,
+        })
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        if result?.is_some() {
+            bail!("Stopping")
         }
-        if start.elapsed() > Duration::from_secs(seconds) {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("{name} timed out. Check current state before retrying.")
-        }
-        thread::sleep(Duration::from_millis(40));
+        bail!("{name} timed out. Check current state before retrying.")
     }
 }
 pub fn netsh(args: &[&str]) -> Result<String> {

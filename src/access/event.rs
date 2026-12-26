@@ -7,7 +7,7 @@ use std::{
 };
 use windows_sys::Win32::{Foundation::*, System::Threading::*};
 
-pub(crate) struct Event(OwnedHandle);
+pub struct Event(OwnedHandle);
 
 impl Event {
     pub fn new() -> io::Result<Self> {

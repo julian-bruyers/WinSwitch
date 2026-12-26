@@ -17,6 +17,7 @@ mod reconnect;
 mod router;
 mod verify;
 pub(crate) use reconnect::reconnect;
+pub(crate) use verify::create;
 pub use verify::{Session, apply, check_active, restore};
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -76,6 +77,10 @@ pub trait Backend {
     }
     fn inventory(&self) -> Result<Inventory>;
     fn snapshot(&self, profile: &Profile) -> Result<String>;
+    fn preflight(&self, profile: &Profile) -> Result<String> {
+        self.inventory()?.ready(profile)?;
+        self.snapshot(profile)
+    }
     fn check_returning(&self, session: &Session, id: &str) -> Result<()>;
     fn configure_host(&self, _session: &Session) -> Result<()> {
         Ok(())
@@ -138,6 +143,18 @@ impl Backend for Windows {
         let json = Self::snapshot_rows(&p.members())?;
         dns::read(p, &json)?;
         Ok(json)
+    }
+    fn preflight(&self, p: &Profile) -> Result<String> {
+        // These observations do not depend on each other. Creation still
+        // requires a second, live membership check after journaling.
+        p.validate()?;
+        std::thread::scope(|scope| {
+            let saved = scope.spawn(|| self.snapshot(p));
+            self.inventory()?.ready(p)?;
+            saved
+                .join()
+                .map_err(|_| anyhow::anyhow!("Snapshot interrupted"))?
+        })
     }
     fn check_returning(&self, session: &Session, id: &str) -> Result<()> {
         let current = Self::snapshot_rows(&BTreeSet::from([id.to_owned()]))?;

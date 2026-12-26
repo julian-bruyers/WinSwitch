@@ -251,7 +251,7 @@ pub(crate) fn run(p: Profile, mode: Mode, pid: u32, stop: &Event) -> Result<()> 
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
         );
-        let res = bridge::apply(&Windows, &p, |s| {
+        let res = bridge::create(&Windows, &p, |s| {
             settings::save(
                 SESSION,
                 &Journal {
@@ -260,6 +260,13 @@ pub(crate) fn run(p: Profile, mode: Mode, pid: u32, stop: &Event) -> Result<()> 
                     session: s.clone(),
                 },
             )
+        })
+        .and_then(|s| {
+            // Let Windows acquire addresses while manual DNS is transferred.
+            // Do not race a DNS write with a virtual adapter restart.
+            host_recovery::prepare_early(&Windows, &s, stop);
+            Windows.configure_host(&s)?;
+            Ok(s)
         });
         match res {
             Ok(session) => Journal { id, mode, session },

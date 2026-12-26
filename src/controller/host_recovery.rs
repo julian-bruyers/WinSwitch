@@ -10,6 +10,27 @@ use std::sync::{
 const REPORT: &str = "HostV1";
 const DELAYS: [u64; 3] = [10, 15, 30];
 
+fn missing_lease(h: &Host) -> bool {
+    h.can_renew() && matches!(h.ipv4.state, State::LinkLocalOnly | State::WaitingForDhcp)
+}
+
+fn eligible(base: Option<&bridge::host::HostBaseline>) -> bool {
+    base.is_some_and(|b| b.dhcp_enabled && b.had_valid_ipv4 && b.had_default_route)
+}
+
+/// Only for a newly created and verified bridge. A driver that isn't
+/// ready yet is handled by the normal event-driven recovery path.
+pub(super) fn prepare_early(b: &impl Backend, s: &Session, stop: &Event) {
+    if !stop.signalled()
+        && eligible(s.baseline.as_ref())
+        && hardware::known(s).is_some_and(|known| !known.software_checksums)
+        && let Ok(Some(h)) = b.host(s)
+        && missing_lease(&h)
+    {
+        let _ = bridge::dhcp::prepare(b, s, stop);
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 struct Report {
     session: String,
@@ -103,13 +124,7 @@ impl HostRecovery {
     // only once during acquisition on a newly observed bridge, never during
     // ordinary lease renewal, manual renewal or subsequent route changes.
     fn take_startup_fix(&mut self, host: &Host, manual: bool) -> bool {
-        std::mem::take(&mut self.startup_fix)
-            && !manual
-            && host.can_renew()
-            && matches!(
-                host.ipv4.state,
-                State::LinkLocalOnly | State::WaitingForDhcp
-            )
+        std::mem::take(&mut self.startup_fix) && !manual && missing_lease(host)
     }
     // An early snapshot can race address validation or provider startup.
     // If nothing was changed, keep the normal guarded check instead of
@@ -145,6 +160,18 @@ impl HostRecovery {
                 return false;
             }
         } else {
+            // Duplicate address detection can temporarily hide the address.
+            // Keep the original grace deadline across that transition, but
+            // never send or schedule a renewal until Windows finishes DAD.
+            if self.expected
+                && h.link
+                && h.uplink_connected
+                && h.ipv4.dhcp_enabled
+                && !h.ipv4.conflict
+                && h.ipv4.state == State::Initializing
+            {
+                return false;
+            }
             if !self.expected || !h.can_renew() || h.ipv4.state == State::Ready {
                 self.retry = None;
                 return false;
@@ -190,13 +217,13 @@ impl HostRecovery {
         let id = s.bridge.as_deref()?;
         if self.bridge != id {
             let base = s.baseline.as_ref();
+            let known = hardware::known(s);
             *self = Self {
                 bridge: id.to_owned(),
-                fast_start: hardware::known(s).is_some(),
+                fast_start: known.is_some(),
                 expected: base.is_some_and(|x| x.had_valid_ipv4 || x.had_default_route),
                 route_expected: base.is_some_and(|x| x.had_default_route),
-                startup_fix: base
-                    .is_some_and(|x| x.dhcp_enabled && x.had_valid_ipv4 && x.had_default_route),
+                startup_fix: !known.is_some_and(|k| k.software_checksums) && eligible(base),
                 ..Default::default()
             };
         }
@@ -262,6 +289,10 @@ impl HostRecovery {
             }
         }
         self.publish(j);
+        if !run && host.ipv4.state == State::Initializing {
+            // Wait for the address event even if the deadline has elapsed.
+            return None;
+        }
         self.retry
             .map(|at| at.saturating_duration_since(Instant::now()))
     }
@@ -294,6 +325,53 @@ mod tests {
         assert_eq!(result.unwrap_err().to_string(), "Stopping");
         assert!(start.elapsed() < Duration::from_secs(5));
         Ok(())
+    }
+
+    #[test]
+    fn address_validation_does_not_restart_the_grace_period() {
+        let mut r = HostRecovery {
+            expected: true,
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let mut h = sample(State::WaitingForDhcp);
+        assert!(!r.plan(&mut h, now, false));
+        h.ipv4.state = State::Initializing;
+        assert!(!r.plan(&mut h, now + Duration::from_secs(8), false));
+        assert!(!r.plan(&mut h, now + Duration::from_secs(11), false));
+        assert_eq!(r.recovery.attempts, 0);
+        h.ipv4.state = State::LinkLocalOnly;
+        assert!(r.plan(&mut h, now + Duration::from_secs(11), false));
+        assert_eq!(r.recovery.attempts, 1);
+        h.ipv4.state = State::Ready;
+        assert!(!r.plan(&mut h, now + Duration::from_secs(12), false));
+        assert!(r.retry.is_none());
+    }
+
+    #[test]
+    fn early_preparation_requires_a_missing_lease_on_a_live_link() {
+        for state in [
+            State::Initializing,
+            State::Unavailable,
+            State::Ready,
+            State::AddressConflict,
+            State::MissingDefaultRoute,
+            State::DhcpDisabled,
+            State::WaitingForLink,
+        ] {
+            assert!(!missing_lease(&sample(state)));
+        }
+        let mut h = sample(State::WaitingForDhcp);
+        assert!(missing_lease(&h));
+        h.link = false;
+        assert!(!missing_lease(&h));
+        h.link = true;
+        h.uplink_connected = false;
+        assert!(!missing_lease(&h));
+        h.uplink_connected = true;
+        h.ipv4.dhcp_enabled = false;
+        assert!(!missing_lease(&h));
+        assert!(!eligible(None));
     }
 
     #[test]

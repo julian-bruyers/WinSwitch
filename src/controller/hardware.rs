@@ -150,11 +150,20 @@ fn identify(s: &Session) -> Option<(Hardware, bool)> {
     ))
 }
 
-// A match only bypasses the DHCP grace period. All live safety checks
-// (including custom offload settings) still run before any change.
-pub(super) fn known(s: &Session) -> Option<bool> {
+pub(super) struct Verified {
+    pub ipv6: bool,
+    pub software_checksums: bool,
+}
+
+// Use the saved hint only for matching hardware. Read the actual settings
+// from the current bridge, which may already have been prepared.
+pub(super) fn known(s: &Session) -> Option<Verified> {
     let hint = settings::load::<Hint>(CACHE).ok()??;
-    (hint.hardware == identify(s)?.0).then_some(hint.ipv6)
+    let (hardware, software_checksums) = identify(s)?;
+    (hint.hardware == hardware).then_some(Verified {
+        ipv6: hint.ipv6,
+        software_checksums,
+    })
 }
 pub(super) fn learn(s: &Session, h: &bridge::host::Host) {
     if h.ipv4.state != bridge::host::HostIpv4State::Ready

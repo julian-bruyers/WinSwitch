@@ -46,12 +46,23 @@ fn observe(b: &impl Backend, ok: impl Fn(&Inventory) -> bool) -> Result<Inventor
 pub fn apply(
     b: &impl Backend,
     p: &Profile,
+    persist: impl FnMut(&Session) -> Result<()>,
+) -> Result<Session> {
+    let s = create(b, p, persist)?;
+    b.configure_host(&s)?;
+    Ok(s)
+}
+
+/// Return only after persisting and verifying the complete membership.
+/// The caller configures host DNS before announcing the session.
+pub(crate) fn create(
+    b: &impl Backend,
+    p: &Profile,
     mut persist: impl FnMut(&Session) -> Result<()>,
 ) -> Result<Session> {
-    b.inventory()?.ready(p)?;
     let mut s = Session {
         profile: p.clone(),
-        original: b.snapshot(p)?,
+        original: b.preflight(p)?,
         baseline: b.baseline(p)?,
         bridge: None,
         members: BTreeSet::new(),
@@ -100,7 +111,6 @@ pub fn apply(
         check_active(&b.inventory()?, &s),
         "Windows did not confirm transparent membership"
     );
-    b.configure_host(&s)?;
     Ok(s)
 }
 

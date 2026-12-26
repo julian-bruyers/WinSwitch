@@ -73,7 +73,7 @@ impl Discovery {
             *self = Self {
                 bridge: id.to_owned(),
                 expected: s.baseline.as_ref().is_some_and(|x| x.had_ipv6)
-                    || hardware::known(s) == Some(true),
+                    || hardware::known(s).is_some_and(|known| known.ipv6),
                 ..Default::default()
             };
         }

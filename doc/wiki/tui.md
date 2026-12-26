@@ -14,6 +14,8 @@ Esc goes back. Windows may open an elevated review window for confirmation.
 | --- | --- |
 | U | Move the uplink role to this interface. |
 | Space | Toggle a target, clear the highlighted uplink, or cycle the mode list. |
+| R | In a session, request DHCP renewal from the elevated TUI. |
+| D | In a session, toggle host diagnostics. Esc also closes the details. |
 | Q | Quit. The owning Temporary window stops its switch first. |
 | ? | Show or hide help. |
 

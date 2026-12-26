@@ -7,17 +7,29 @@ The tests in this repository do not automatically modify a real bridge.
 
 ## Current evidence
 
-- Windows 11 AMD64 detected a Realtek 2.5 GbE interface and an ASIX USB
-  Gigabit interface. Neither had a physical link during the development
-  check. Neither Intel 82575EB port was present. A read-only baseline
-  detected two manually configured DNS servers on the Realtek uplink.
-  Verify DNS on the bridge and after teardown using the same equipment.
-- The available host token was unelevated. Windows listed no usable bridge
-  rows. No live bridge or persistent service was installed.
+- A Windows 11 AMD64 PC with a Realtek 2.5 GbE uplink and an ASIX USB
+  Ethernet port negotiated 1 Gbit/s on each link. A wired client had
+  Internet access while the host had only a link-local IPv4 address.
+  Software IPv4 and UDPv4 checksums on the virtual adapter restored a
+  DHCP lease and a default route. HTTPS over IPv4 and IPv6 and a game
+  server TCP connection were tested using the bridge source addresses.
+  Stopping the background session restored the physical lease and custom
+  DNS settings. Starting the same profile again reproduced the initial
+  link-local address and then obtained a DHCP lease automatically.
+  In that run IPv4 was ready after about 35 seconds. The IPv6 default
+  route arrived about six minutes after startup. Both protocols passed
+  source-bound HTTPS checks. The wired port carried unicast traffic in
+  both directions with no reported packet errors.
+  No simultaneous throughput measurement was made.
+- On other equipment, check the uplink lease, gateway and manual DNS
+  before startup. Check `WinSwitch doctor --dhcp --json` after startup,
+  test the client independently and recheck the original settings after
+  `WinSwitch stop`. Repeat with the same profile. A successful request
+  over Wi-Fi or a VPN cannot verify the bridge.
 - The software tests cover simulated bridge operations and failure cases,
   terminal rendering, CLI, local named pipes and the benchmark evaluator.
   They do not certify packet forwarding.
-- The following hardware checks remain open, including all speed and
+- Additional hardware checks remain open, including all speed and
   latency measurements. Record exact Windows build, driver and adapter
   details, wired link rates, USB hub paths and test server capacity.
 

@@ -15,14 +15,19 @@ if (__PREPARE__) {
     # settings, TCP, IPv6 and every physical adapter alone.
     $current = @(Get-NetIPAddress -InterfaceIndex $nic[0].ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue)
     foreach ($ip in $current) {
-        if ($ip.IPAddress -notlike '169.254.*' -or $ip.AddressState -ne 'Preferred') { return }
+        # Windows can begin link-local address detection between the
+        # controller's snapshot and this check. Never interrupt a pending
+        # routable lease, a manually configured address or a conflict.
+        if ($ip.IPAddress -notlike '169.254.*' -or $ip.PrefixOrigin -eq 'Manual' -or
+            $ip.AddressState -notin 'Preferred','Tentative') { return }
     }
     $offload = @(Get-NetAdapterChecksumOffload -Name ([WildcardPattern]::Escape($nic[0].Name)))
     if ($offload.Count -ne 1 -or $offload[0].InterfaceDescription -ne $nic[0].InterfaceDescription) {
         throw 'Bridge checksum setting identity changed'
     }
     if ($offload[0].IpIPv4Enabled -eq 'RxTxEnabled' -and $offload[0].UdpIPv4Enabled -eq 'RxTxEnabled') {
-        Set-NetAdapterChecksumOffload -InputObject $offload[0] -IpIPv4Enabled Disabled -UdpIPv4Enabled Disabled -Confirm:$false
+        Set-NetAdapterChecksumOffload -InputObject $offload[0] -IpIPv4Enabled Disabled -UdpIPv4Enabled Disabled -NoRestart -Confirm:$false
+        Restart-NetAdapter -InputObject $nic[0] -Confirm:$false
         'changed'
     }
     return

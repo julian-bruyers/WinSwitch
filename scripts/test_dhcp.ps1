@@ -5,7 +5,7 @@ $guid='{00000000-0000-0000-0000-000000000003}'
 $source=$source.Replace('__GUID__',$guid)
 $nic=[pscustomobject]@{InterfaceGuid=$guid;HardwareInterface=$false;ifIndex=42;Name='Bridge';InterfaceDescription='Multiplexor'}
 $config=[pscustomobject]@{SettingID=$guid;InterfaceIndex=42;DHCPEnabled=$true}
-$address=[pscustomobject]@{IPAddress='169.254.1.1';AddressState='Preferred'}
+$address=[pscustomobject]@{IPAddress='169.254.1.1';AddressState='Preferred';PrefixOrigin='WellKnown'}
 $offload=[pscustomobject]@{InterfaceDescription='Multiplexor';IpIPv4Enabled='RxTxEnabled';UdpIPv4Enabled='RxTxEnabled'}
 $script:changes=0
 $script:renewals=0
@@ -19,10 +19,17 @@ function Get-CimInstance { $script:config }
 function Get-NetIPAddress { $script:address }
 function Get-NetAdapterChecksumOffload { $script:offload }
 function Set-NetAdapterChecksumOffload {
-    param($InputObject,$IpIPv4Enabled,$UdpIPv4Enabled,[switch]$Confirm)
+    param($InputObject,$IpIPv4Enabled,$UdpIPv4Enabled,[switch]$Confirm,[switch]$NoRestart)
+    if (!$NoRestart) { throw 'Checksum settings must be staged together' }
     if ($InputObject -ne $script:offload -or $IpIPv4Enabled -ne 'Disabled' -or
         $UdpIPv4Enabled -ne 'Disabled' -or $args.Count) { throw 'Unexpected checksum change' }
     $script:changes++
+}
+$script:restarts=0
+function Restart-NetAdapter {
+    param($InputObject,[switch]$Confirm)
+    if ($InputObject -ne $script:nic -or $InputObject.HardwareInterface) { throw 'Unexpected restart' }
+    $script:restarts++
 }
 function Invoke-CimMethod {
     param($InputObject,$MethodName,$OperationTimeoutSec)
@@ -39,10 +46,20 @@ function Test-BridgeCall([string]$prepare,[string]$expected) {
 }
 Test-BridgeCall '$true' 'changed'
 Test-BridgeCall '$false' ''
+$address.AddressState='Tentative'
+Test-BridgeCall '$true' 'changed'
+$address.PrefixOrigin='Manual'
+Test-BridgeCall '$true' ''
+$address.PrefixOrigin='WellKnown'
+$address.AddressState='Duplicate'
+Test-BridgeCall '$true' ''
+$address.AddressState='Preferred'
 $offload.UdpIPv4Enabled='RxEnabled'
 Test-BridgeCall '$true' ''
 $offload.UdpIPv4Enabled='RxTxEnabled'
 $address.IPAddress='192.0.2.1'
+Test-BridgeCall '$true' ''
+$address.AddressState='Tentative'
 Test-BridgeCall '$true' ''
 $config.DHCPEnabled=$false
 Test-BridgeCall '$false' 'DHCP disabled or bridge configuration changed'
@@ -51,8 +68,8 @@ $config.InterfaceIndex=43
 Test-BridgeCall '$true' 'DHCP disabled or bridge configuration changed'
 $nic.HardwareInterface=$true
 Test-BridgeCall '$false' 'Virtual bridge identity changed'
-if ($script:changes -ne 1 -or $script:renewals -ne 1) { throw 'Unexpected writes' }
-'7 simulated DHCP checks passed.'
+if ($script:changes -ne 2 -or $script:renewals -ne 1 -or $script:restarts -ne 2) { throw 'Unexpected writes' }
+'11 simulated DHCP checks passed.'
 
 # Load only the pure parser. Never start a real capture in the test job.
 $trace=Join-Path $PSScriptRoot 'trace_dhcp.ps1'

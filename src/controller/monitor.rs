@@ -19,15 +19,38 @@ impl State {
         Ok(())
     }
 
-    fn watch(&self, backend: &(impl Backend + Sync), inbox: &Inbox, configure: bool) -> Result<()> {
+    fn watch(
+        &self,
+        backend: &(impl Backend + Sync),
+        inbox: &Inbox,
+        configure: bool,
+        warn: fn(&anyhow::Error),
+    ) -> Result<()> {
         // A slow Windows DHCP provider must not delay USB reattachment or IPC.
+        let changed = Event::new()?;
         thread::scope(|scope| {
             let (send, recv) = std::sync::mpsc::channel();
             let (send6, recv6) = std::sync::mpsc::channel();
             scope.spawn(|| ipv6::watch(backend, &self.stop, recv6));
             scope.spawn(|| host_recovery::watch(backend, &self.requests, &self.stop, recv));
-            let result = self.reconcile(backend, inbox, configure, [send, send6]);
+            let safety = scope.spawn(|| {
+                let result = guard::watch(
+                    backend,
+                    &self.stop,
+                    &changed,
+                    || self.journal.lock().unwrap().session.clone(),
+                    warn,
+                );
+                if result.is_err() {
+                    self.stop.set();
+                }
+                result
+            });
+            let result = self.reconcile(backend, inbox, configure, [send, send6], &changed);
             self.stop.set();
+            safety
+                .join()
+                .map_err(|_| anyhow::anyhow!("Host protection interrupted"))??;
             result
         })
     }
@@ -38,6 +61,7 @@ impl State {
         inbox: &Inbox,
         mut configure: bool,
         send: [std::sync::mpsc::Sender<Option<Journal>>; 2],
+        changed: &Event,
     ) -> Result<()> {
         let mut warning = None;
         let stopped = || self.stop.signalled();
@@ -78,6 +102,7 @@ impl State {
                 None
             };
             let current = self.journal.lock().unwrap().clone();
+            changed.set();
             for worker in &send {
                 worker.send(warning.is_none().then(|| current.clone()))?;
             }
@@ -101,6 +126,9 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
+    pub(super) fn finished(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.state.stop.handle()
+    }
     pub(super) fn renew(&self, id: &str) -> bool {
         let current = self.state.journal.lock().unwrap().clone();
         current.session.bridge.as_deref() == Some(id)
@@ -114,7 +142,11 @@ impl Monitor {
             stop,
         });
         let watcher = state.clone();
-        let worker = thread::spawn(move || watcher.watch(&Windows, &inbox, resume));
+        let worker = thread::spawn(move || {
+            let result = watcher.watch(&Windows, &inbox, resume, record_error);
+            watcher.stop.set();
+            result
+        });
         Self { state, worker }
     }
 
@@ -197,7 +229,8 @@ mod tests {
         });
         let inbox = Arc::new(Inbox::new()?);
         let (watcher, events) = (state.clone(), inbox.clone());
-        let worker = thread::spawn(move || watcher.watch(&Healthy(inventory, tx), &events, false));
+        let worker =
+            thread::spawn(move || watcher.watch(&Healthy(inventory, tx), &events, false, |_| {}));
         rx.recv_timeout(Duration::from_secs(3))?;
         assert_eq!(
             rx.recv_timeout(Duration::from_millis(2200)),

@@ -20,6 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::System::Threading::*;
+mod guard;
 mod hardware;
 mod host_recovery;
 mod ipv6;
@@ -283,7 +284,7 @@ pub(crate) fn run(p: Profile, mode: Mode, pid: u32, stop: &Event) -> Result<()> 
     let mut requested = false;
     let mut failed = None;
     while !requested && !stop.signalled() {
-        let mut wake = vec![stop.handle()];
+        let mut wake = vec![stop.handle(), monitor.finished()];
         if let Some(h) = &owner {
             wake.push(h.as_raw_handle());
         }
@@ -315,8 +316,23 @@ pub(crate) fn run(p: Profile, mode: Mode, pid: u32, stop: &Event) -> Result<()> 
     let stopped = monitor.stop();
     host_recovery::clear();
     drop(changes);
-    recovery::restore_saved()?;
-    stopped?;
+    if let Err(e) = &stopped {
+        record_error(e);
+    }
+    recovery::restore_saved().with_context(|| match &stopped {
+        Err(e) => {
+            format!("{e:#} Cleanup incomplete. Check WinSwitch status and retry WinSwitch restore")
+        }
+        Ok(_) => "Cleanup incomplete. Run WinSwitch restore".into(),
+    })?;
+    if let Err(e) = stopped {
+        if !stop.signalled() {
+            recovery::verify_uplink(&j.session, stop).with_context(|| {
+                format!("{e:#} Uplink verification failed. Run WinSwitch restore")
+            })?;
+        }
+        return Err(e);
+    }
     if let Some(e) = failed {
         return Err(e);
     }

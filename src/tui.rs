@@ -137,7 +137,9 @@ impl App {
             != current
                 .as_ref()
                 .map(|j| (&j.session.bridge, &j.session.pending));
-        let warning = current.as_ref().and_then(|_| controller::last_error());
+        let warning = controller::last_error().filter(|text| {
+            current.is_some() || text.starts_with("Host protection stopped switching.")
+        });
         let warning_changed = warning != self.worker_error;
         self.worker_error = warning;
         if session_changed {

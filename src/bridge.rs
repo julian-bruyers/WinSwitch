@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod dhcp;
 mod dns;
-mod events;
+pub(crate) mod events;
 pub mod host;
 mod mi;
 pub(crate) mod native;

@@ -1,5 +1,37 @@
 # Stop and recover
 
+## Emergency host recovery
+
+Run this locally in an administrator terminal. **Forwarding to attached
+clients will stop.** The host may briefly lose connectivity during rebinding.
+
+```powershell
+WinSwitch restore
+```
+
+WinSwitch asks the matching controller to stop and waits for exclusive
+control. If the controller has exited, it retries verified cleanup using
+the saved session. It refuses to delete a bridge whose ownership or
+membership cannot be confirmed. It never resets Wi-Fi, disables a physical
+adapter or resets the Windows network stack. Autostart remains installed
+and can start the switch at the next boot.
+
+After cleanup WinSwitch checks the original Ethernet uplink for up to
+45 seconds. Windows must report Internet on that interface and the
+previously routed address families must be usable again. This cannot
+guarantee access to every service. If a previously working DHCPv4
+configuration is still missing after 12 seconds, WinSwitch may request
+one renewal after rechecking the GUID, MAC, configuration and bridge
+inventory. It never releases an address.
+
+If verification fails, check `WinSwitch status` and retry `WinSwitch restore`.
+The separate `PendingUplinkV1` record allows a retry after the bridge
+has already been removed. It cannot authorize bridge deletion. Successful
+verification or a new controller session clears it. Without a saved session
+or pending check the command makes no changes and cannot verify Internet.
+
+## Normal shutdown and interrupted setup
+
 From an elevated terminal run `WinSwitch stop` to stop the switch.
 Run `WinSwitch uninstall` to remove the optional autostart
 service and its private copy under Program Files. Use the same portable

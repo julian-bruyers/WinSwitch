@@ -12,6 +12,10 @@ to `WinSwitch.exe`. No installer is needed for portable operation.
 .\WinSwitch.exe
 ```
 
+If the host loses Internet while switching, run `.\WinSwitch.exe restore`
+as administrator. This ends client forwarding and checks the original Ethernet
+uplink. See [emergency recovery](doc/wiki/recovery.md).
+
 ### Usage
 - [Terminal interface](doc/wiki/tui.md)
 - [Command reference](doc/wiki/overview.md)

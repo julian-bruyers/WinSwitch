@@ -20,6 +20,29 @@ attempt. A route on another interface never counts. IPv6 availability
 indicates a preferred non-link-local source address. Test actual internet
 reachability separately on the host and on each client.
 
+### Automatic host protection
+
+`host.internet` is the Windows connectivity hint for this bridge.
+It can be true, false or unknown. WinSwitch subscribes to future Windows
+NCSI events and does not send its own Internet probes. On Windows 11 it
+recognizes event 4042 version 0 when a bridge loses Internet after a failed
+gateway probe. If 30 seconds later Windows still reports no Internet on that
+bridge, WinSwitch checks the host and membership again before stopping.
+If the NCSI channel is unavailable, address protection remains active.
+
+On a connected uplink, loss of a previously working IPv4 address or
+default route for 90 seconds also triggers protection. On IPv6-only networks
+the guard tracks IPv6 instead. A physical uplink disconnect cancels these deadlines.
+The guard runs independently of the DHCP helper. It uses no periodic timer
+on a healthy switch.
+
+Protection prioritizes the host. It stops reconnecting, removes only the
+verified bridge and checks the physical uplink as described in
+[emergency recovery](recovery.md). Clients lose forwarding. Check
+`last_controller_error` for the reason. Windows may miss a failure or
+report a local connection when an Internet probe is restricted. A driver
+failure or external outage can persist after cleanup.
+
 IPv6 discovery runs independently of DHCP. When the uplink previously
 had working IPv6, the controller can request a router advertisement
 after a virtual adapter rebind. It sends at most three ICMPv6 Router

@@ -241,6 +241,7 @@ pub(crate) fn run(p: Profile, mode: Mode, pid: u32, stop: &Event) -> Result<()> 
         ensure!(saved.is_none(), "Unfinished session. Recover it first.")
     }
     let resume = saved.is_some();
+    settings::clear(recovery::PENDING_UPLINK)?;
     let j = if let Some(j) = saved {
         j
     } else {

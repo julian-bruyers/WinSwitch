@@ -56,6 +56,8 @@ enum Action {
     },
     /// Stop the currently managed switch (administrator).
     Stop,
+    /// End switching, recover the saved Ethernet settings and check host Internet (administrator).
+    Restore,
     /// Retry verified cleanup after an interruption (administrator).
     Recover,
     /// Stop and remove the matching autostart service (administrator).
@@ -161,6 +163,7 @@ fn execute(a: Args) -> Result<()> {
                     controller::stop(&controller::journal()?.context("No session")?.id)?
                 }
                 Action::Recover => controller::recover()?,
+                Action::Restore => controller::recovery::restore()?,
                 Action::Uninstall => setup::uninstall()?,
                 _ => unreachable!(),
             }

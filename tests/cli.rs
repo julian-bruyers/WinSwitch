@@ -11,7 +11,10 @@ fn help_and_version() {
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(
-        help.contains("Usage: WinSwitch") && help.contains("doctor") && !help.contains("--worker")
+        help.contains("Usage: WinSwitch")
+            && help.contains("doctor")
+            && help.contains("restore")
+            && !help.contains("--worker")
     );
     assert_eq!(
         String::from_utf8(run(&["--version"]).stdout)
@@ -27,6 +30,8 @@ fn no_unattended_tui() {
 #[test]
 fn usage_error() {
     assert_eq!(run(&["garbage"]).status.code(), Some(2));
+    assert_eq!(run(&["restore", "all"]).status.code(), Some(2));
+    assert!(!run(&["restore", "--json"]).status.success());
 }
 #[test]
 fn lists_json() {

@@ -35,6 +35,12 @@ pub(crate) fn execute(args: &[String]) -> Result<()> {
         !ids.is_empty() && ids.iter().all(|id| guid(id).is_ok_and(|v| v == *id)),
         "Invalid adapter identity"
     );
+    if let ("restore-lease", [id]) = (action.as_str(), ids) {
+        if crate::controller::recovery::renewal_target(id)? {
+            renew_uplink(id)?;
+        }
+        return Ok(());
+    }
     let mut c = Client::open()?;
     match (action.as_str(), ids) {
         ("snapshot", _) => println!("{}", snapshot(&mut c, ids)?),
@@ -287,6 +293,15 @@ fn renewal_interface(id: &str, index: u32) -> Result<IP_ADAPTER_INDEX_MAP> {
         );
         Ok(*row)
     }
+}
+fn renew_uplink(id: &str) -> Result<()> {
+    ensure!(access::admin(), "Administrator rights required");
+    let nic = host::interface(id)?;
+    ensure!(
+        nic.InterfaceAndOperStatusFlags._bitfield & 1 != 0,
+        "Not a physical adapter"
+    );
+    renew(id, nic.InterfaceIndex)
 }
 fn renew(id: &str, index: u32) -> Result<()> {
     let adapter = renewal_interface(id, index)?;

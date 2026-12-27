@@ -74,6 +74,9 @@ pub struct Recovery {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Host {
+    /// Windows' per-interface connectivity hint. Unknown is not proof of failure.
+    #[serde(default)]
+    pub internet: Option<bool>,
     pub ipv4: Ipv4,
     pub ipv6: Ipv6,
     pub recovery: Recovery,
@@ -104,8 +107,12 @@ impl Host {
         }
     }
     pub fn degraded(&self) -> bool {
-        self.ipv4.state != HostIpv4State::Ready
-            && (self.ipv4.expected || self.ipv4.conflict || !self.link || !self.uplink_connected)
+        self.internet == Some(false) && self.ipv4.route_expected
+            || self.ipv4.state != HostIpv4State::Ready
+                && (self.ipv4.expected
+                    || self.ipv4.conflict
+                    || !self.link
+                    || !self.uplink_connected)
     }
     pub fn can_renew(&self) -> bool {
         self.link
@@ -165,6 +172,23 @@ pub(super) fn interface(id: &str) -> Result<MIB_IF_ROW2> {
 }
 fn up(row: &MIB_IF_ROW2) -> bool {
     row.OperStatus == IfOperStatusUp && row.MediaConnectState != MediaConnectStateDisconnected
+}
+
+fn internet(index: u32) -> Option<bool> {
+    let mut hint = NL_NETWORK_CONNECTIVITY_HINT::default();
+    if unsafe { GetNetworkConnectivityHintForInterface(index, &mut hint) } != 0 {
+        return None;
+    }
+    let level = hint.ConnectivityLevel;
+    if level == NetworkConnectivityLevelHintInternetAccess {
+        Some(true)
+    } else if level == NetworkConnectivityLevelHintNone
+        || level == NetworkConnectivityLevelHintLocalAccess
+    {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 pub(super) fn adapter(luid: u64) -> Result<(bool, Vec<IpAddr>)> {
@@ -293,6 +317,7 @@ fn observe(
     let luid = unsafe { nic.InterfaceLuid.Value };
     let (dhcp, dns) = adapter(luid)?;
     let mut h = Host {
+        internet: internet(nic.InterfaceIndex),
         link: up(&nic),
         uplink_connected: uplink.is_none_or(|id| interface(id).is_ok_and(|r| up(&r))),
         mac: nic.PhysicalAddress[..nic.PhysicalAddressLength as usize]
@@ -330,6 +355,15 @@ fn observe(
     h.ipv4.state = classify(&h.ipv4, h.link && h.uplink_connected, tentative);
     Ok((h, dns))
 }
+pub(crate) fn physical(id: &str) -> Result<Host> {
+    let nic = interface(id)?;
+    ensure!(
+        nic.InterfaceAndOperStatusFlags._bitfield & 1 != 0,
+        "Expected physical uplink"
+    );
+    Ok(observe(id, None, None)?.0)
+}
+
 pub(super) fn baseline(id: &str) -> Result<HostBaseline> {
     let (h, dns) = observe(id, None, None)?;
     Ok(HostBaseline {
@@ -357,6 +391,19 @@ pub fn read(s: &Session) -> Result<Host> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "read-only check requiring a saved local Ethernet selection"]
+    fn read_physical_uplink_hint() -> Result<()> {
+        let p = crate::settings::load::<Profile>(crate::settings::LAST)?.context("No selection")?;
+        p.validate()?;
+        let h = physical(&p.uplink)?;
+        println!(
+            "Ethernet link {}, IPv4 {:?}, IPv6 route {}, Windows Internet {:?}",
+            h.link, h.ipv4.state, h.ipv6.default_route, h.internet
+        );
+        Ok(())
+    }
+
     #[test]
     fn only_a_live_ipv6_route_on_the_bridge_counts() {
         let mut r = MIB_IPFORWARD_ROW2 {

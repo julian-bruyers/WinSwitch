@@ -77,6 +77,14 @@ fn print_host(s: &serde_json::Value) {
             s["bridge_active"]
         );
         println!(
+            "Windows Internet on bridge: {}",
+            match h.internet {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "unknown",
+            }
+        );
+        println!(
             "IPv4: {:?}  {}  Gateway: {}  DHCP: {}  IPv6 available: {}",
             h.ipv4.state,
             h.cidr(),
@@ -118,7 +126,7 @@ pub fn doctor(machine: bool, detail: bool) -> Result<()> {
     }
     if status["health"] == "degraded" {
         warnings.push(
-            "Check host addressing and bridge membership. Run WinSwitch doctor --dhcp for details."
+            "Check host addressing and bridge membership. WinSwitch restore ends forwarding and checks the original uplink."
                 .into(),
         )
     }

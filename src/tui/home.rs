@@ -479,7 +479,10 @@ pub(super) fn draw(f: &mut Frame, a: &App) {
     } else if !a.message.is_empty() {
         (a.message.clone(), GOLD)
     } else if a.host.as_ref().is_some_and(|h| h.degraded()) {
-        ("Host IPv4 unavailable. Check [D] Diagnostics.".into(), GOLD)
+        (
+            "Check host connectivity. Use [D] Diagnostics or WinSwitch restore.".into(),
+            GOLD,
+        )
     } else if a.saved.is_some() {
         (
             format!(

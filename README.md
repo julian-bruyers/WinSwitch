@@ -17,12 +17,6 @@ to `WinSwitch.exe`. No installer is needed for portable operation.
 - [Command reference](doc/wiki/overview.md)
 - [Compatibility and diagnostics](doc/wiki/doctor.md)
 - [Stop and recover](doc/wiki/recovery.md)
-- [Hardware acceptance procedure](resources/package/hardware-validation.md)
-
-This version supports DHCP Ethernet configurations, including manual DNS
-servers on the uplink. Target ports require automatic DNS.
-Wi-Fi, NAT, VLAN configuration and per-client QoS are outside v1.
-Only one Windows bridge is supported. A pre-existing bridge blocks setup.
 
 
 ### Build
